@@ -10,6 +10,7 @@
 
 pub mod local;
 pub mod xfreerdp;
+pub mod xrdp;
 
 pub use xfreerdp::XFreeRdpLauncher;
 
@@ -19,4 +20,9 @@ use shulian_core::crypto::{AesLocalProtector, LocalProtector, PREFIX_LOCAL};
 /// machine-id 缺失时返回明显不可用的保护器（不会回退到弱密钥）。
 pub fn protector() -> Box<dyn LocalProtector + Send + Sync> {
     Box::new(AesLocalProtector::new(&local::machine_id_or_fallback(), PREFIX_LOCAL))
+}
+
+/// Linux 无系统凭据存储（xfreerdp 密码走 stdin），「修复凭证」为空操作。
+pub fn clear_credential(_host: &str) -> bool {
+    true
 }

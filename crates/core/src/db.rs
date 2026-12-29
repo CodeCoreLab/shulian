@@ -24,6 +24,14 @@ pub mod keys {
     pub const LAUNCH_SALT: &str = "launch.pass\u{77}ord.salt";
     pub const LAUNCH_FAIL_COUNT: &str = "launch.pass\u{77}ord.fail_count";
     pub const LAUNCH_LOCKED_UNTIL: &str = "launch.pass\u{77}ord.locked_until";
+    /// v2.1.0 托盘/窗口行为键（原版 SettingKeys 同名）
+    pub const OPTION_AUTO_START: &str = "options.auto_start";
+    pub const OPTION_CLOSE_TO_TRAY: &str = "options.close_to_tray";
+    pub const OPTION_MINIMIZE_TO_TRAY: &str = "options.minimize_to_tray";
+    pub const OPTION_ESC_TO_TRAY: &str = "options.esc_to_tray";
+    pub const OPTION_TOPMOST: &str = "options.topmost";
+    /// v2.1.1 mstsc 原生项（17 项单键 JSON，字段名同原版 CustomDisplayState）
+    pub const OPTION_CUSTOM_DISPLAY: &str = "options.custom_display";
 }
 
 #[derive(Debug)]
@@ -166,6 +174,43 @@ impl Database {
     pub fn delete_setting(&self, key: &str) -> Result<()> {
         self.conn.execute("DELETE FROM Settings WHERE Key = ?1;", params![key])?;
         Ok(())
+    }
+
+    /// 回写最后连接时间（Unix 秒）——对齐原版 UpdateLastConnectedAt。
+    pub fn update_last_connected_at(&self, id: i64, ts: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE Connections SET LastConnectedAt=?1 WHERE Id=?2;",
+            params![ts, id],
+        )?;
+        Ok(())
+    }
+
+    /// 按「最近连接优先」排序读取（sort_mode=recent）：LastConnectedAt DESC, SortOrder ASC, Id ASC，
+    /// 对齐原版 MainViewModel.ReloadConnections 的排序键。
+    pub fn load_all_recent(&self) -> Result<Vec<ConnectionItem>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT Id, Host, Port, UserName, Password, Remark, SortOrder, GroupName, LastConnectedAt, Protocol
+             FROM Connections ORDER BY LastConnectedAt DESC, SortOrder ASC, Id ASC;",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ConnectionItem {
+                id: r.get(0)?,
+                host: r.get(1)?,
+                port: r.get(2)?,
+                user_name: r.get(3)?,
+                secret_cipher: r.get(4)?,
+                remark: r.get(5)?,
+                sort_order: r.get(6)?,
+                group_name: r.get(7)?,
+                last_connected_at: r.get(8)?,
+                protocol: r.get(9)?,
+            })
+        })?;
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row?);
+        }
+        Ok(list)
     }
 
     pub fn launch_secret_configured(&self) -> bool {

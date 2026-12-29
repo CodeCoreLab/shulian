@@ -51,6 +51,7 @@ async fn main() {
         }
     };
     let token = token_override.unwrap_or_else(generate_token);
+    shulian_server::install_platform_hooks();
     let repo = Repo::new(db, platform_protector());
     let state = Arc::new(AppState {
         repo: Mutex::new(repo),

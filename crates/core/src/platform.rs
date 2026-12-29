@@ -8,6 +8,27 @@
 use crate::rdp::RdpOptions;
 use serde::{Deserialize, Serialize};
 
+type CleanerFn = fn(&str) -> bool;
+/// 免 unsafe：函数指针是 Copy 且 Send，Mutex 包一层即可读可换。
+static CREDENTIAL_CLEANER: std::sync::Mutex<Option<CleanerFn>> = std::sync::Mutex::new(None);
+
+/// 清理某主机写入系统凭据存储的旧凭据（原版「修复凭证」：下次连接重新写入）。
+/// 平台实现由 `platform-*` 在启动装配时通过 [`install_credential_cleaner`] 注册一次。
+pub fn clear_os_credential(host: &str) -> bool {
+    let f = CREDENTIAL_CLEANER.lock().map(|g| *g).unwrap_or(None);
+    match f {
+        Some(cleaner) => cleaner(host),
+        None => false,
+    }
+}
+
+/// 由平台层注册凭据清理实现（幂等；重复调用替换旧值）。
+pub fn install_credential_cleaner(f: CleanerFn) {
+    if let Ok(mut g) = CREDENTIAL_CLEANER.lock() {
+        *g = Some(f);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchError(pub String);
 

@@ -277,8 +277,30 @@ impl Repo {
 
     // ---- 连接 CRUD ----
 
+    /// 列表：按 `options.sort_mode` 决定排序（manual=SortOrder，recent=LastConnectedAt DESC）。
+    /// 对齐原版 MainViewModel.ReloadConnections：recent 时忽略 SortOrder 的人工顺序。
     pub fn list_connections(&self) -> Result<Vec<ConnectionItem>> {
-        Ok(self.db.load_all()?)
+        let recent = self
+            .get_setting(keys::OPTION_SORT_MODE)?
+            .map(|v| v.eq_ignore_ascii_case("recent"))
+            .unwrap_or(false);
+        if recent {
+            Ok(self.db.load_all_recent()?)
+        } else {
+            Ok(self.db.load_all()?)
+        }
+    }
+
+    /// 回写「最近连接时间」（连接成功发起后调用）。
+    pub fn touch_last_connected(&self, id: i64, now_unix: i64) -> Result<()> {
+        self.db.update_last_connected_at(id, now_unix)?;
+        Ok(())
+    }
+
+    /// 清理某主机的系统凭据（原版「修复凭证」：下次连接重新写入）。
+    /// 平台由 `LocalProtector` 之外的 cred 模块处理；此处仅返回是否支持。
+    pub fn repair_credential(&self, host: &str) -> bool {
+        crate::platform::clear_os_credential(host)
     }
 
     pub fn create_connection(&self, form: &ConnectionForm) -> Result<ConnectionItem> {

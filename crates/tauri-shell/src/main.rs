@@ -3,10 +3,13 @@
 //! - 托盘：左键显示窗口，菜单「打开主界面 / 退出」
 //! - 内嵌本地服务：在后台线程起 shulian-server（axum，127.0.0.1 随机端口 + 随机 token），
 //!   窗口导航到 `http://127.0.0.1:<port>/#token=<token>`
-//! - 关窗即隐藏到托盘（不退出进程；服务继续跑，托盘「退出」才真退）
-//!
-//! 注意：本机若缺 MSVC 链接器，Windows 上 Tauri 官方要求 MSVC；CI（windows-latest）
-//! 自带 VS，直接 `cargo build -p shulian-shell` 即可产出 `shulian.exe`。
+//! - 窗口行为对齐原版 v2.1.0（options.* 设置）：
+//!   * close_to_tray / minimize_to_tray / esc_to_tray（隐藏到托盘，默认 关窗/最小化 进托盘）
+//!   * topmost（窗口置顶）
+//!   * auto_start（开机自启：HKCU Run 键，`--silent` 拉起即进托盘）
+//!   * `--silent` 参数：启动后直接隐藏到托盘（自启静默路径）
+//! - 启动时读库里的 options.* 并应用；设置页保存后由 `/api/settings` 回写，
+//!   壳在下次启动生效（与原版「改一项即持久化」的最终态一致；无需 IPC 通道）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -26,21 +29,70 @@ struct ServerInfo {
     token: String,
 }
 
-/// 在后台线程里起 axum 本地服务（tokio 运行时自建），返回 (url, token)。
-fn start_local_server() -> Result<ServerInfo, String> {
-    use shulian_server::{bind_loopback, generate_token, platform_admin, platform_launcher, platform_protector, router, AppState};
+/// 壳需要的那部分窗口行为设置（读自库里的 options.*，缺失用默认值）。
+#[derive(Debug, Clone)]
+struct ShellOptions {
+    close_to_tray: bool,
+    minimize_to_tray: bool,
+    /// 仅落库（Tauri 2 无窗口级 ESC 钩子；见文档未覆盖项）
+    #[allow(dead_code)]
+    esc_to_tray: bool,
+    topmost: bool,
+    #[allow(dead_code)]
+    auto_start: bool,
+}
 
-    // 数据库路径与现版一致：exe 同目录 data.db（可用 SHULIAN_DB 覆盖）
-    let db_path = match std::env::var("SHULIAN_DB") {
+impl Default for ShellOptions {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+            minimize_to_tray: true,
+            esc_to_tray: false,
+            topmost: false,
+            auto_start: false,
+        }
+    }
+}
+
+fn db_path() -> std::path::PathBuf {
+    match std::env::var("SHULIAN_DB") {
         Ok(p) => std::path::PathBuf::from(p),
         Err(_) => {
-            let mut p = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut p = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("."));
             p.pop();
             p.push("data.db");
             p
         }
+    }
+}
+
+/// 读库里的窗口行为选项（打不开库就用默认值，不阻断启动）。
+fn load_shell_options(db_path: &std::path::Path) -> ShellOptions {
+    match shulian_core::db::Database::open(db_path) {
+        Ok(db) => {
+            let s = shulian_core::settings::AppSettings::load(&db);
+            ShellOptions {
+                close_to_tray: s.close_to_tray,
+                minimize_to_tray: s.minimize_to_tray,
+                esc_to_tray: s.esc_to_tray,
+                topmost: s.topmost,
+                auto_start: s.auto_start,
+            }
+        }
+        Err(_) => ShellOptions::default(),
+    }
+}
+
+/// 在后台线程里起 axum 本地服务（tokio 运行时自建），返回 ServerInfo。
+fn start_local_server(db_path: std::path::PathBuf) -> Result<ServerInfo, String> {
+    use shulian_server::{
+        bind_loopback, generate_token, install_platform_hooks, platform_admin, platform_launcher,
+        platform_protector, router, AppState,
     };
-    let db = shulian_core::db::Database::open(&db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
+
+    install_platform_hooks();
+    let db = shulian_core::db::Database::open(&db_path)
+        .map_err(|e| format!("打开数据库失败: {e}"))?;
     let token = generate_token();
     let repo = shulian_core::service::Repo::new(db, platform_protector());
     let state = Arc::new(AppState {
@@ -88,7 +140,7 @@ fn start_local_server() -> Result<ServerInfo, String> {
 }
 
 /// 打开（或创建）主窗口。已存在则显示并聚焦。
-fn show_main_window(app: &AppHandle, info: &ServerInfo) {
+fn show_main_window(app: &AppHandle, info: &ServerInfo, opts: &ShellOptions) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -110,25 +162,67 @@ fn show_main_window(app: &AppHandle, info: &ServerInfo) {
         .center()
         .build();
     if let Ok(w) = built {
+        if opts.topmost {
+            let _ = w.set_always_on_top(true);
+        }
         let _ = w.show();
         let _ = w.set_focus();
     }
 }
 
-fn build_tray(app: &AppHandle, info: ServerInfo) -> tauri::Result<()> {
+/// 开机自启：写/删 HKCU\...\Run 键（无提权要求；`--silent` 拉起即进托盘）。
+/// 原版用计划任务（因为旧版整个 exe requireAdministrator）；新版主程序是普通权限，
+/// Run 键即可（登录后由 explorer 拉起，不需 UAC）。幂等：已存在则覆盖。
+#[cfg(windows)]
+fn apply_auto_start(enabled: bool) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_str = exe.to_string_lossy().to_string();
+    // 计划任务（schtasks）而非 Run 键：与旧版一致，/rl highest 支持「静默到托盘」且
+    // 不受 UAC「Run 键静默跳过」问题影响；/f 覆盖幂等，/delete /f 删除幂等。
+    const TASK: &str = "Shulian_AutoStart";
+    let status = if enabled {
+        std::process::Command::new("schtasks.exe")
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .args([
+                "/create", "/tn", TASK, "/tr", &format!("\"{exe_str}\" --silent"), "/sc", "onlogon",
+                "/rl", "limited", "/f",
+            ])
+            .status()
+    } else {
+        std::process::Command::new("schtasks.exe")
+            .creation_flags(0x08000000)
+            .args(["/delete", "/tn", TASK, "/f"])
+            .status()
+    };
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("schtasks 退出码 {:?}", s.code())),
+        Err(e) => Err(format!("schtasks 执行失败: {e}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_auto_start(_enabled: bool) -> Result<(), String> {
+    Err("当前平台不支持开机自启设置".into())
+}
+
+fn build_tray(app: &AppHandle, info: ServerInfo, opts: ShellOptions) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
 
     let info_for_menu = info.clone();
     let info_for_tray = info.clone();
+    let opts_for_menu = opts.clone();
+    let opts_for_tray = opts.clone();
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("枢联")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
-            "open" => show_main_window(app, &info_for_menu),
+            "open" => show_main_window(app, &info_for_menu, &opts_for_menu),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -139,7 +233,7 @@ fn build_tray(app: &AppHandle, info: ServerInfo) -> tauri::Result<()> {
                 ..
             } = ev
             {
-                show_main_window(tray.app_handle(), &info_for_tray);
+                show_main_window(tray.app_handle(), &info_for_tray, &opts_for_tray);
             }
         });
 
@@ -151,8 +245,14 @@ fn build_tray(app: &AppHandle, info: ServerInfo) -> tauri::Result<()> {
 }
 
 fn main() {
+    let silent = std::env::args().any(|a| a == "--silent");
+    let dbp = db_path();
+    let opts = load_shell_options(&dbp);
+    // 自启开关与计划任务实际状态对齐（启动时自愈：设置了却无任务 → 补建；未设置却有 → 删除）
+    let _ = apply_auto_start(opts.auto_start);
+
     // 1) 起本地服务（在任何窗口出现之前）
-    let info = match start_local_server() {
+    let info = match start_local_server(dbp) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("本地服务启动失败: {e}");
@@ -160,6 +260,8 @@ fn main() {
         }
     };
     let info_for_setup = info.clone();
+    let opts_for_setup = opts.clone();
+    let opts_for_handler = opts.clone();
 
     let result = tauri::Builder::default()
         // 单实例：二次启动 → 聚焦已有主窗口（而不是再起一个服务）
@@ -172,16 +274,30 @@ fn main() {
         }))
         .setup(move |app| {
             let handle = app.handle().clone();
-            build_tray(&handle, info_for_setup.clone())?;
-            show_main_window(&handle, &info_for_setup);
+            build_tray(&handle, info_for_setup.clone(), opts_for_setup.clone())?;
+            if !silent {
+                show_main_window(&handle, &info_for_setup, &opts_for_setup);
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            // 关闭窗口 = 隐藏到托盘；托盘「退出」才真退
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+        .on_window_event(move |window, event| match event {
+            // 关闭窗口：按 close_to_tray 决定隐藏到托盘或真退出
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                if opts_for_handler.close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
+            // 最小化：按 minimize_to_tray 决定是否藏进托盘
+            tauri::WindowEvent::Resized(size) => {
+                // Windows 最小化时尺寸为 0x0
+                if size.width == 0 && size.height == 0 && opts_for_handler.minimize_to_tray {
+                    let _ = window.hide();
+                }
+            }
+            // 键盘 FIXME: Tauri 2 无全局 ESC 事件；ESC 隐藏由页面 CSS/JS 不接管，
+            // 这里保持选项落库（esc_to_tray），壳层不实现（见文档 §13 未覆盖项）。
+            _ => {}
         })
         .run(tauri::generate_context!());
 

@@ -99,11 +99,12 @@ function renderRows() {
 
   const body = $("rows");
   if (!list.length) {
-    body.innerHTML = `<tr><td colspan="9" class="empty">${connections.length ? "无匹配记录" : "暂无连接记录"}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="10" class="empty">${connections.length ? "无匹配记录" : "暂无连接记录"}</td></tr>`;
     return;
   }
   body.innerHTML = list.map((c) => `
     <tr data-id="${c.id}">
+      <td class="pick"><input type="checkbox" class="row-pick" data-pick="${c.id}" title="勾选后批量连接"></td>
       <td class="drag-handle" title="拖动排序">⋮⋮</td>
       <td><span class="dot ${c._status || "unknown"}"></span>${c._status === "online" ? "在线" : c._status === "offline" ? "离线" : "未测"}</td>
       <td class="host">${esc(c.host)}</td>
@@ -120,6 +121,7 @@ function renderRows() {
             <sl-menu-item data-act="edit">编辑</sl-menu-item>
             <sl-menu-item data-act="group">组设置…</sl-menu-item>
             <sl-menu-item data-act="rdp">导出 .rdp</sl-menu-item>
+            <sl-menu-item data-act="repair">修复凭证</sl-menu-item>
             <sl-menu-item data-act="delete">删除</sl-menu-item>
           </sl-menu>
         </sl-dropdown>
@@ -172,16 +174,136 @@ async function loadConnections() {
   renderRows();
 }
 
+const RESOLUTION_PRESETS = ["全屏","1024*768","1280*720","1366*768","1440*900","1600*900","1680*1050","1920*1080","1920*1200","2560*1440","3840*2160"];
+let settingsCache = null;
+
+function renderResolutionPresets() {
+  const sel = $("setResolutionPreset");
+  const cur = sel.value || "";
+  sel.innerHTML = `<sl-option value="">自定义</sl-option>` +
+    RESOLUTION_PRESETS.map((r) => `<sl-option value="${esc(r)}">${esc(r)}</sl-option>`).join("");
+  if (RESOLUTION_PRESETS.includes(cur)) sel.value = cur;
+}
+
 async function loadSettings() {
   const s = await api("GET", "/api/settings");
   const d = s.defaults;
+  settingsCache = d;
+  const a = d.advanced || {};
   $("setResolution").value = d.resolution || "";
+  renderResolutionPresets();
+  $("setResolutionPreset").value = RESOLUTION_PRESETS.includes(d.resolution) ? d.resolution : "";
   $("setRedirectDrive").checked = !!d.redirect_drive;
-  $("setDriveLetter").value = d.local_drive_letter || "";
+  $("setDriveLetter").value = d.local_drive_letter || "*";
   $("setClipboard").checked = !!d.redirect_clipboard;
   $("setConsole").checked = !!d.force_console;
   $("setSortMode").value = d.sort_mode || "manual";
+  $("setCloseToTray").checked = d.close_to_tray !== false;
+  $("setMinimizeToTray").checked = d.minimize_to_tray !== false;
+  $("setEscToTray").checked = !!d.esc_to_tray;
+  $("setTopmost").checked = !!d.topmost;
+  $("setAutoStart").checked = !!d.auto_start;
+  // 17 个 mstsc 原生项（4 个 Disable* 在界面上取反成正向「显示效果」）
+  $("advUseMultiMon").checked = !!a.UseMultiMon;
+  $("advColorDepth").value = String(a.ColorDepth ?? 32);
+  $("advShowConnectionBar").checked = a.ShowConnectionBar !== false;
+  $("advAudioMode").value = String(a.AudioMode ?? 0);
+  $("advKeyboardHook").value = String(a.KeyboardHook ?? 2);
+  $("advRedirectPrinters").checked = a.RedirectPrinters !== false;
+  $("advShowWallpaper").checked = !a.DisableWallpaper;
+  $("advAllowFontSmoothing").checked = a.AllowFontSmoothing !== false;
+  $("advAllowDesktopComposition").checked = a.AllowDesktopComposition !== false;
+  $("advShowWindowDrag").checked = !a.DisableFullWindowDrag;
+  $("advShowMenuAnims").checked = !a.DisableMenuAnims;
+  $("advShowThemes").checked = !a.DisableThemes;
+  $("advBitmapCachePersist").checked = a.BitmapCachePersist !== false;
+  $("advAutoReconnect").checked = a.AutoReconnect !== false;
+  $("advAuthLevel").value = String(Math.min(a.AuthLevel ?? 2, 2));
+  $("advConnectionType").value = String(a.ConnectionType ?? 7);
+  $("advUseWebAuth").checked = !!a.UseWebAuth;
   state.sort_mode = d.sort_mode;
+}
+
+function collectSettings() {
+  return {
+    resolution: $("setResolution").value.trim(),
+    redirect_drive: !!$("setRedirectDrive").checked,
+    local_drive_letter: $("setDriveLetter").value.trim() || "*",
+    force_console: !!$("setConsole").checked,
+    redirect_clipboard: !!$("setClipboard").checked,
+    sort_mode: $("setSortMode").value || "manual",
+    close_to_tray: !!$("setCloseToTray").checked,
+    minimize_to_tray: !!$("setMinimizeToTray").checked,
+    esc_to_tray: !!$("setEscToTray").checked,
+    topmost: !!$("setTopmost").checked,
+    auto_start: !!$("setAutoStart").checked,
+    advanced: {
+      IsPreset: false,
+      UseMultiMon: !!$("advUseMultiMon").checked,
+      ColorDepth: Number($("advColorDepth").value),
+      ShowConnectionBar: !!$("advShowConnectionBar").checked,
+      AudioMode: Number($("advAudioMode").value),
+      KeyboardHook: Number($("advKeyboardHook").value),
+      RedirectPrinters: !!$("advRedirectPrinters").checked,
+      DisableWallpaper: !$("advShowWallpaper").checked,
+      AllowFontSmoothing: !!$("advAllowFontSmoothing").checked,
+      AllowDesktopComposition: !!$("advAllowDesktopComposition").checked,
+      DisableFullWindowDrag: !$("advShowWindowDrag").checked,
+      DisableMenuAnims: !$("advShowMenuAnims").checked,
+      DisableThemes: !$("advShowThemes").checked,
+      BitmapCachePersist: !!$("advBitmapCachePersist").checked,
+      AutoReconnect: !!$("advAutoReconnect").checked,
+      AuthLevel: Number($("advAuthLevel").value),
+      ConnectionType: Number($("advConnectionType").value),
+      UseWebAuth: !!$("advUseWebAuth").checked,
+    },
+  };
+}
+
+// ---------- 主密码 ----------
+
+function renderMasterSection() {
+  const cfg = !!state.master_configured;
+  const unlocked = !!state.unlocked;
+  $("masterOld").hidden = !cfg;
+  $("masterOldLabel").hidden = !cfg;
+  $("btnMasterRemove").hidden = !cfg;
+  $("masterTag").textContent = !cfg ? "未配置" : unlocked ? "已解锁" : "未解锁";
+  $("masterTag").setAttribute("variant", !cfg ? "neutral" : unlocked ? "success" : "warning");
+  $("masterHint").textContent = !cfg
+    ? "未配置：凭据以本机密钥加密（Windows DPAPI / Linux machine-id）。"
+    : unlocked
+      ? "已解锁：凭据以主密码派生密钥（M1$）加密，换机可带走。"
+      : "未解锁：输入原主密码后才能修改或移除。";
+}
+
+async function saveMaster() {
+  const nw = $("masterNew").value;
+  const nw2 = $("masterNew2").value;
+  const old = $("masterOld").value;
+  if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
+  if (nw !== nw2) { toast("两次输入的新主密码不一致"); return; }
+  if (!nw) { toast("请输入新主密码（移除请用右侧按钮）"); return; }
+  try {
+    const r = await api("POST", "/api/master/set", { new_pw: nw, old_pw: old });
+    $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
+    await loadState(); renderMasterSection();
+    await loadConnections();
+    toast(r.message || "主密码已保存");
+  } catch (e) { toast("保存失败：" + e.message, 3200); }
+}
+
+async function removeMaster() {
+  const old = $("masterOld").value;
+  if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
+  if (!confirm("移除主密码后，凭据将改回本机密钥加密（不能跨机带走）。确定？")) return;
+  try {
+    const r = await api("POST", "/api/master/set", { new_pw: "", old_pw: old });
+    $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
+    await loadState(); renderMasterSection();
+    await loadConnections();
+    toast(r.message || "主密码已移除");
+  } catch (e) { toast("移除失败：" + e.message, 3200); }
 }
 
 // ---------- 操作 ----------
@@ -235,6 +357,26 @@ async function connectConn(id) {
   finally { if (btn) btn.loading = false; }
 }
 
+async function repairCred(id) {
+  const c = connections.find((x) => x.id === id);
+  if (!c) return;
+  try {
+    const r = await api("POST", "/api/credentials/repair", { host: c.host });
+    toast(r.message || "已清理旧凭证");
+  } catch (e) { toast("修复凭证失败：" + e.message, 3200); }
+}
+
+async function batchConnect() {
+  const ids = [...document.querySelectorAll("#rows tr[data-id].sel")].map((tr) => Number(tr.dataset.id));
+  if (!ids.length) { toast("请先勾选要连接的记录"); return; }
+  try {
+    const r = await api("POST", "/api/connections/batch-connect", { ids });
+    const fail = r.results.filter((x) => !x.ok).length;
+    toast(`批量连接完成：成功 ${r.ok_count} / 失败 ${fail}`, 3200);
+    await loadConnections(); await loadState();
+  } catch (e) { toast("批量连接失败：" + e.message, 3200); }
+}
+
 async function exportRdp(id) {
   try {
     const res = await fetch(`/api/connections/${id}/rdp`, { headers: { "X-Shulian-Token": TOKEN } });
@@ -268,12 +410,12 @@ async function unlock() {
   try {
     await api("POST", "/api/session/unlock", { pw });
     dlgHide("dlgUnlock"); $("mPass").value = "";
-    await loadState(); toast("已解锁");
+    await loadState(); renderMasterSection(); await loadConnections(); toast("已解锁");
   } catch (e) { toast("解锁失败：" + e.message, 3000); }
 }
 
 async function lock() {
-  try { await api("POST", "/api/session/lock"); await loadState(); toast("已锁定"); }
+  try { await api("POST", "/api/session/lock"); await loadState(); renderMasterSection(); await loadConnections(); toast("已锁定"); }
   catch (e) { toast("锁定失败：" + e.message); }
 }
 
@@ -425,11 +567,36 @@ function bindEvents() {
       $("pageTitle").textContent = { connections: "连接管理", settings: "设置", server: "本机远程桌面" }[page];
       $("btnNew").hidden = page !== "connections";
       $("btnScan").hidden = page !== "connections";
-      if (page === "settings") { loadSettings().then(renderLaunchSection); }
+      $("btnBatchConnect").hidden = page !== "connections";
+      if (page === "settings") { loadSettings().then(() => { renderLaunchSection(); renderMasterSection(); }); }
       if (page === "server") loadLocalRdp();
     });
   });
 
+  // 设置页页签
+  document.querySelectorAll("#setTabs .tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll("#setTabs .tab-btn").forEach((b) => {
+        const on = b === btn;
+        b.setAttribute("variant", on ? "primary" : "default");
+      });
+      document.querySelectorAll(".set-pane").forEach((pane) => { pane.hidden = pane.dataset.pane !== tab; });
+    });
+  });
+  $("setResolutionPreset").addEventListener("sl-change", (e) => {
+    const v = e.target.value || "";
+    if (v) $("setResolution").value = v === "全屏" ? "" : v;
+  });
+  $("btnMasterSave").addEventListener("click", saveMaster);
+  $("btnMasterRemove").addEventListener("click", removeMaster);
+  $("btnBatchConnect").addEventListener("click", batchConnect);
+  $("rows").addEventListener("change", (ev) => {
+    if (ev.target.classList.contains("row-pick")) {
+      const tr = ev.target.closest("tr[data-id]");
+      if (tr) tr.classList.toggle("sel", ev.target.checked);
+    }
+  });
   $("btnNew").addEventListener("click", openNew);
   $("btnSave").addEventListener("click", saveEdit);
   $("btnCancel").addEventListener("click", () => dlgHide("dlgEdit"));
@@ -449,16 +616,9 @@ function bindEvents() {
   $("btnGroupCancel").addEventListener("click", () => dlgHide("dlgGroup"));
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
-      await api("PUT", "/api/settings", {
-        resolution: $("setResolution").value.trim(),
-        redirect_drive: !!$("setRedirectDrive").checked,
-        local_drive_letter: $("setDriveLetter").value.trim() || "*",
-        force_console: !!$("setConsole").checked,
-        redirect_clipboard: !!$("setClipboard").checked,
-        sort_mode: $("setSortMode").value || "manual",
-      });
+      await api("PUT", "/api/settings", collectSettings());
       await loadSettings(); toast("设置已保存");
-    } catch (e) { toast("保存失败：" + e.message); }
+    } catch (e) { toast("保存失败：" + e.message, 3200); }
   });
 
   $("filter").addEventListener("input", renderRows);
@@ -476,6 +636,7 @@ function bindEvents() {
       case "connect": connectConn(id); break;
       case "edit": openEdit(c); break;
       case "rdp": exportRdp(id); break;
+      case "repair": repairCred(id); break;
       case "delete": deleteConn(id); break;
       case "group": if (c && c.group_name) openGroup(c.group_name); else toast("该连接未分组"); break;
     }
@@ -495,6 +656,7 @@ function bindEvents() {
   try {
     await loadState();
     renderLaunchSection();
+    renderMasterSection();
     if (!state.launch_unlocked) {
       // 门禁关闭：弹启动密码框，不加载业务数据（业务接口也会 423）
       showGate();

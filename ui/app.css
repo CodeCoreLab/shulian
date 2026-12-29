@@ -186,3 +186,13 @@ sl-dialog::part(title) { font-weight: 700; }
 .hint { font-size: 12px; color: var(--sl-ink-muted); margin: 0 0 12px; line-height: 1.5; }
 .hint.ok { color: var(--sl-success); }
 .hint.warn { color: var(--sl-warning); }
+
+/* 设置页：行内控件组 + 卡片头 */
+.row-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card-head .push { flex: 1; }
+.set-pane { margin-top: 0; }
+
+/* 批量连接勾选列 */
+td.pick { width: 26px; text-align: center; }
+tr.sel { background: var(--sl-accent-soft-bg); }

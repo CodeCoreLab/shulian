@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use shulian_core::model::{ConnectionItem, GroupOptions};
 use shulian_core::platform::{LocalServerAdmin, RdpLauncher};
 use shulian_core::service::{ConnectionForm, Repo};
+use shulian_core::settings::AppSettings;
 use shulian_core::rdp::{self, GlobalDefaults, RdpOptions};
 
 /// 运行期状态。Repo 含主密码解锁态，必须串行访问（桌面单用户，锁粒度到请求即可）。
@@ -435,28 +436,52 @@ async fn probe(State(st): State<Shared>, h: HeaderMap, Json(body): Json<ProbeReq
 
 #[derive(Debug, Serialize)]
 struct SettingsResp {
-    defaults: GlobalDefaultsView,
+    defaults: AppSettings,
+    /// 原版分辨率预设（11 项，首项「全屏」）
+    resolution_presets: &'static [&'static str],
 }
 
-#[derive(Debug, Serialize)]
+fn read_settings(repo: &Repo) -> AppSettings {
+    AppSettings::load(&repo.db)
+}
+
+fn read_global(repo: &Repo) -> GlobalDefaultsView {
+    let s = read_settings(repo);
+    GlobalDefaultsView::from_settings(&s)
+}
+
+/// 全局设置 → RDP 合并用的默认值。
 struct GlobalDefaultsView {
     resolution: String,
     redirect_drive: bool,
     local_drive_letter: String,
     force_console: bool,
     redirect_clipboard: bool,
-    sort_mode: String,
+    advanced: shulian_core::rdp::AdvancedOptions,
 }
 
-fn read_global(repo: &Repo) -> GlobalDefaultsView {
-    let g = |k: &str, d: &str| repo.get_setting(k).ok().flatten().unwrap_or_else(|| d.to_string());
-    GlobalDefaultsView {
-        resolution: g(shulian_core::db::keys::OPTION_RESOLUTION, "1920*1080"),
-        redirect_drive: g(shulian_core::db::keys::OPTION_REDIRECT_DRIVE, "1") == "1",
-        local_drive_letter: g(shulian_core::db::keys::OPTION_LOCAL_DRIVE_LETTER, "*"),
-        force_console: g(shulian_core::db::keys::OPTION_FORCE_CONSOLE, "0") == "1",
-        redirect_clipboard: g(shulian_core::db::keys::OPTION_REDIRECT_CLIPBOARD, "1") == "1",
-        sort_mode: g(shulian_core::db::keys::OPTION_SORT_MODE, "manual"),
+impl GlobalDefaultsView {
+    fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            resolution: s.resolution.clone(),
+            redirect_drive: s.redirect_drive,
+            local_drive_letter: s.local_drive_letter.clone(),
+            force_console: s.force_console,
+            redirect_clipboard: s.redirect_clipboard,
+            advanced: s.advanced.clone(),
+        }
+    }
+    fn to_rdp_defaults(&self) -> GlobalDefaults {
+        let (w, h) = rdp::parse_resolution(&self.resolution);
+        GlobalDefaults {
+            width: w,
+            height: h,
+            redirect_local_drive: self.redirect_drive,
+            local_drive_letter: self.local_drive_letter.clone(),
+            force_console: self.force_console,
+            redirect_clipboard: self.redirect_clipboard,
+            advanced: self.advanced.clone(),
+        }
     }
 }
 
@@ -466,42 +491,67 @@ async fn get_settings(State(st): State<Shared>, h: HeaderMap) -> Response {
     }
     let repo = st.repo.lock().unwrap();
     Json(SettingsResp {
-        defaults: read_global(&repo),
+        defaults: read_settings(&repo),
+        resolution_presets: &shulian_core::settings::RESOLUTION_PRESETS,
     })
     .into_response()
 }
 
+/// 全量写入。缺省字段按当前值补齐（PATCH 语义），校验失败 400 不写库。
 #[derive(Debug, Deserialize)]
 struct PutSettingsReq {
-    resolution: String,
-    redirect_drive: bool,
-    local_drive_letter: String,
-    force_console: bool,
-    redirect_clipboard: bool,
-    sort_mode: String,
+    #[serde(default)]
+    resolution: Option<String>,
+    #[serde(default)]
+    redirect_drive: Option<bool>,
+    #[serde(default)]
+    local_drive_letter: Option<String>,
+    #[serde(default)]
+    force_console: Option<bool>,
+    #[serde(default)]
+    redirect_clipboard: Option<bool>,
+    #[serde(default)]
+    sort_mode: Option<String>,
+    #[serde(default)]
+    auto_start: Option<bool>,
+    #[serde(default)]
+    close_to_tray: Option<bool>,
+    #[serde(default)]
+    minimize_to_tray: Option<bool>,
+    #[serde(default)]
+    esc_to_tray: Option<bool>,
+    #[serde(default)]
+    topmost: Option<bool>,
+    #[serde(default)]
+    advanced: Option<shulian_core::rdp::AdvancedOptions>,
 }
 
 async fn put_settings(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PutSettingsReq>) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    if b.sort_mode != "manual" && b.sort_mode != "recent" {
-        return err(StatusCode::BAD_REQUEST, "sort_mode 只能是 manual 或 recent");
-    }
     let repo = st.repo.lock().unwrap();
-    let r = || -> Result<(), shulian_core::service::ServiceError> {
-        use shulian_core::db::keys;
-        repo.set_setting(keys::OPTION_RESOLUTION, &b.resolution)?;
-        repo.set_setting(keys::OPTION_REDIRECT_DRIVE, if b.redirect_drive { "1" } else { "0" })?;
-        repo.set_setting(keys::OPTION_LOCAL_DRIVE_LETTER, &b.local_drive_letter)?;
-        repo.set_setting(keys::OPTION_FORCE_CONSOLE, if b.force_console { "1" } else { "0" })?;
-        repo.set_setting(keys::OPTION_REDIRECT_CLIPBOARD, if b.redirect_clipboard { "1" } else { "0" })?;
-        repo.set_setting(keys::OPTION_SORT_MODE, &b.sort_mode)?;
-        Ok(())
-    };
-    match r() {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
-        Err(e) => ApiError::from(e).into_response(),
+    let mut s = AppSettings::load(&repo.db);
+    if let Some(v) = b.resolution { s.resolution = v; }
+    if let Some(v) = b.redirect_drive { s.redirect_drive = v; }
+    if let Some(v) = b.local_drive_letter {
+        s.local_drive_letter = if v.trim().is_empty() { "*".into() } else { v };
+    }
+    if let Some(v) = b.force_console { s.force_console = v; }
+    if let Some(v) = b.redirect_clipboard { s.redirect_clipboard = v; }
+    if let Some(v) = b.sort_mode { s.sort_mode = v; }
+    if let Some(v) = b.auto_start { s.auto_start = v; }
+    if let Some(v) = b.close_to_tray { s.close_to_tray = v; }
+    if let Some(v) = b.minimize_to_tray { s.minimize_to_tray = v; }
+    if let Some(v) = b.esc_to_tray { s.esc_to_tray = v; }
+    if let Some(v) = b.topmost { s.topmost = v; }
+    if let Some(v) = b.advanced { s.advanced = v; }
+    if let Err(m) = s.validate() {
+        return err(StatusCode::BAD_REQUEST, m);
+    }
+    match s.save(&repo.db) {
+        Ok(()) => Json(json!({"ok": true, "defaults": s})).into_response(),
+        Err(e) => ApiError::from(shulian_core::service::ServiceError::Db(e)).into_response(),
     }
 }
 
@@ -545,15 +595,7 @@ async fn connect(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) ->
             Err(e) => return ApiError::from(e).into_response(),
         };
         let g = read_global(&repo);
-        let (w, hh) = rdp::parse_resolution(&g.resolution);
-        let defaults = GlobalDefaults {
-            width: w,
-            height: hh,
-            redirect_local_drive: g.redirect_drive,
-            local_drive_letter: g.local_drive_letter,
-            force_console: g.force_console,
-            redirect_clipboard: g.redirect_clipboard,
-        };
+        let defaults = g.to_rdp_defaults();
         let group = repo.group_override(&item.group_name).ok().flatten();
         (
             rdp::effective_options(&item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref()),
@@ -564,9 +606,121 @@ async fn connect(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) ->
     let launcher = st.launcher.clone();
     let res = tokio::task::spawn_blocking(move || launcher.launch(&opt)).await;
     match res {
-        Ok(Ok(())) => Json(json!({"ok": true, "host": host, "port": port})).into_response(),
+        Ok(Ok(())) => {
+            // 原版语义：连接即视为成功发起，回写最后连接时间（「最近连接」列与排序立即生效）
+            let repo = st.repo.lock().unwrap();
+            let _ = repo.touch_last_connected(id, now_unix());
+            Json(json!({"ok": true, "host": host, "port": port})).into_response()
+        }
         Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ---- 批量连接（原版 BatchConnect：逐条串行发起，单条失败不中断其余）----
+
+#[derive(Debug, Deserialize)]
+struct BatchConnectReq {
+    ids: Vec<i64>,
+}
+
+async fn batch_connect(State(st): State<Shared>, h: HeaderMap, Json(b): Json<BatchConnectReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    if b.ids.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "请先选择要连接的记录。");
+    }
+    let mut results = Vec::with_capacity(b.ids.len());
+    for id in b.ids {
+        // 逐条：解密 → 合并选项 → 拉起；串行避免同主机凭据写入互相覆盖（原版同注释）
+        let (opt, host, port) = {
+            let repo = st.repo.lock().unwrap();
+            match repo.connection_credentials(id) {
+                Ok((item, plain)) => {
+                    let g = read_global(&repo);
+                    let defaults = g.to_rdp_defaults();
+                    let group = repo.group_override(&item.group_name).ok().flatten();
+                    (
+                        rdp::effective_options(
+                            &item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref(),
+                        ),
+                        item.host.clone(),
+                        item.port,
+                    )
+                }
+                Err(e) => {
+                    results.push(json!({"id": id, "ok": false, "error": e.to_string()}));
+                    continue;
+                }
+            }
+        };
+        let launcher = st.launcher.clone();
+        let res = tokio::task::spawn_blocking(move || launcher.launch(&opt)).await;
+        match res {
+            Ok(Ok(())) => {
+                let repo = st.repo.lock().unwrap();
+                let _ = repo.touch_last_connected(id, now_unix());
+                results.push(json!({"id": id, "ok": true, "host": host, "port": port}));
+            }
+            Ok(Err(e)) => results.push(json!({"id": id, "ok": false, "error": e.to_string()})),
+            Err(e) => results.push(json!({"id": id, "ok": false, "error": e.to_string()})),
+        }
+    }
+    let ok_count = results.iter().filter(|r| r["ok"] == true).count();
+    Json(json!({"results": results, "ok_count": ok_count}))
+        .into_response()
+}
+
+// ---- 修复凭证（删除系统凭据存储里的旧凭据，下次连接重新写入）----
+
+#[derive(Debug, Deserialize)]
+struct RepairCredentialReq {
+    host: String,
+}
+
+async fn repair_credential(State(st): State<Shared>, h: HeaderMap, Json(b): Json<RepairCredentialReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let host = b.host.trim().to_string();
+    if host.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "请先选择或输入主机。");
+    }
+    let repo = st.repo.lock().unwrap();
+    let cleared = repo.repair_credential(&host);
+    Json(json!({"ok": true, "cleared": cleared, "message": format!("已清理 {host} 的旧凭证，下次连接时会重新保存。")}))
+        .into_response()
+}
+
+// ---- 主密码（设置 / 修改 / 移除；对齐原版 MasterPasswordWindow 语义）----
+
+#[derive(Debug, Deserialize)]
+struct MasterSetReq {
+    /// 新主密码；空串 = 移除主密码
+    new_pw: String,
+    #[serde(default)]
+    old_pw: String,
+}
+
+async fn master_set(State(st): State<Shared>, h: HeaderMap, Json(b): Json<MasterSetReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let mut repo = st.repo.lock().unwrap();
+    // 原版护栏：已配置且本会话未解锁时，必须先用旧主密码解锁
+    if repo.is_master_configured() && !repo.has_master_key() && !repo.unlock_master(&b.old_pw) {
+        return err(StatusCode::BAD_REQUEST, "原主密码不正确。");
+    }
+    if b.new_pw.is_empty() {
+        return match repo.remove_master_secret() {
+            Ok(n) => Json(json!({"ok": true, "message": "主密码已移除。", "reencrypted": n})).into_response(),
+            Err(e) => ApiError::from(e).into_response(),
+        };
+    }
+    match repo.set_master_secret(&b.new_pw) {
+        Ok(n) => Json(json!({"ok": true, "message": "主密码已保存。", "reencrypted": n})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
     }
 }
 
@@ -581,15 +735,7 @@ async fn export_rdp(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>)
         Err(e) => return ApiError::from(e).into_response(),
     };
     let g = read_global(&repo);
-    let (w, hh) = rdp::parse_resolution(&g.resolution);
-    let defaults = GlobalDefaults {
-        width: w,
-        height: hh,
-        redirect_local_drive: g.redirect_drive,
-        local_drive_letter: g.local_drive_letter,
-        force_console: g.force_console,
-        redirect_clipboard: g.redirect_clipboard,
-    };
+    let defaults = g.to_rdp_defaults();
     let group = repo.group_override(&item.group_name).ok().flatten();
     let opt: RdpOptions = rdp::effective_options(
         &item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref(),
@@ -733,11 +879,22 @@ pub fn router(state: Shared) -> Router {
         .route("/api/connections/{id}", put(update_connection).delete(delete_connection))
         .route("/api/connections/{id}/connect", post(connect))
         .route("/api/connections/{id}/rdp", get(export_rdp))
+        .route("/api/connections/batch-connect", post(batch_connect))
+        .route("/api/credentials/repair", post(repair_credential))
+        .route("/api/master/set", post(master_set))
         .route("/api/probe", post(probe))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/groups/{name}", get(get_group).put(put_group))
         .route("/assets/{*path}", get(asset))
         .with_state(state)
+}
+
+/// 启动装配：注册平台凭据清理器（「修复凭证」用），幂等。
+pub fn install_platform_hooks() {
+    #[cfg(windows)]
+    shulian_core::platform::install_credential_cleaner(shulian_platform_win::clear_credential);
+    #[cfg(not(windows))]
+    shulian_core::platform::install_credential_cleaner(shulian_platform_linux::clear_credential);
 }
 
 /// 平台本机保护器（D1$/L1$）工厂：Windows=DPAPI；Linux=machine-id 派生 L1$。
@@ -773,7 +930,7 @@ pub fn platform_admin() -> Arc<dyn LocalServerAdmin> {
 
 #[cfg(not(windows))]
 pub fn platform_admin() -> Arc<dyn LocalServerAdmin> {
-    Arc::new(shulian_core::platform::UnavailableServerAdmin)
+    Arc::new(shulian_platform_linux::xrdp::XrdpAdmin::new())
 }
 
 /// 生成启动期随机令牌（128-bit hex）。

@@ -8,4 +8,5 @@ pub mod rdp;
 pub mod server_ops;
 pub mod service;
 pub mod service_launch;
+pub mod settings;
 

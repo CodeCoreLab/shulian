@@ -128,6 +128,7 @@ mod tests {
             local_drive_letter: String::new(),
             force_console: false,
             redirect_clipboard: true,
+            advanced: shulian_core::rdp::AdvancedOptions::default(),
         }
     }
 

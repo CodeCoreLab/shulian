@@ -140,6 +140,11 @@ pub fn protector() -> Box<dyn LocalProtector + Send + Sync> {
     Box::new(DpapiProtector)
 }
 
+/// 「修复凭证」：删除 TERMSRV/<host> 的系统凭据，下次连接重新写入。
+pub fn clear_credential(host: &str) -> bool {
+    cred::delete_generic(&cred::build_target(host))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,6 +191,7 @@ mod launcher_tests {
             local_drive_letter: String::new(),
             force_console: false,
             redirect_clipboard: true,
+            advanced: shulian_core::rdp::AdvancedOptions::default(),
         }
     }
 
