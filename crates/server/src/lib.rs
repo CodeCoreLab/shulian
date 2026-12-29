@@ -1,0 +1,793 @@
+//! shulian-server：本地 HTTP 服务（形态 A / Tauri 壳共用）。
+//!
+//! 安全边界：
+//! - 只绑 127.0.0.1（随机端口或固定端口）
+//! - 所有 /api/* 要求 `X-Shulian-Token` 头（启动期随机 128-bit，常量时间比较）
+//! - 静态 UI 嵌入二进制（rust-embed），不读磁盘路径，避免目录穿越面
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use shulian_core::model::{ConnectionItem, GroupOptions};
+use shulian_core::platform::{LocalServerAdmin, RdpLauncher};
+use shulian_core::service::{ConnectionForm, Repo};
+use shulian_core::rdp::{self, GlobalDefaults, RdpOptions};
+
+/// 运行期状态。Repo 含主密码解锁态，必须串行访问（桌面单用户，锁粒度到请求即可）。
+pub struct AppState {
+    pub repo: Mutex<Repo>,
+    pub token: String,
+    pub launcher: Arc<dyn RdpLauncher>,
+    /// 本机远程桌面服务管理（Windows：只读走注册表，写走 helper + UAC）。
+    pub admin: Arc<dyn LocalServerAdmin>,
+}
+
+pub type Shared = Arc<AppState>;
+
+#[derive(Debug, Serialize)]
+pub struct ApiError {
+    pub error: String,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, Json(self)).into_response()
+    }
+}
+
+impl From<shulian_core::service::ServiceError> for ApiError {
+    fn from(e: shulian_core::service::ServiceError) -> Self {
+        let msg = e.to_string();
+        let code = if msg.contains("不存在") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        // 统一走 400 之外的语义：不存在用 404（由 handler 显式构造）
+        let _ = code;
+        ApiError { error: msg }
+    }
+}
+
+fn err(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+/// 鉴权：缺失/不匹配一律 401，不回显期望值。
+fn require_token(state: &Shared, headers: &HeaderMap) -> Result<(), Response> {
+    let got = headers
+        .get("x-shulian-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if shulian_core::service::token_eq(got, &state.token) {
+        Ok(())
+    } else {
+        Err(err(StatusCode::UNAUTHORIZED, "缺少或无效的会话令牌"))
+    }
+}
+
+/// 鉴权 + 启动密码门禁。
+/// 顺序：先校验会话令牌（否则 401）；再查启动密码门禁（未通过 → 423）。
+/// 门禁只放行 `/api/state`、`/api/launch/*`（白名单），其余业务路由全部拦截。
+fn guard(state: &Shared, headers: &HeaderMap) -> Result<(), Response> {
+    require_token(state, headers)?;
+    let open = {
+        let repo = state.repo.lock().unwrap();
+        repo.launch_gate_open()
+    };
+    if open {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::LOCKED,
+            Json(json!({"error": "启动密码未解锁", "code": "launch_locked"})),
+        )
+            .into_response())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateReq {
+    #[serde(flatten)]
+    pub form: ConnectionFormDto,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct ConnectionFormDto {
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: i32,
+    #[serde(default)]
+    pub user_name: String,
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub group_name: String,
+}
+
+fn default_port() -> i32 {
+    3389
+}
+
+impl From<ConnectionFormDto> for ConnectionForm {
+    fn from(d: ConnectionFormDto) -> Self {
+        ConnectionForm {
+            host: d.host,
+            port: d.port,
+            user_name: d.user_name,
+            secret: d.secret,
+            remark: d.remark,
+            group_name: d.group_name,
+        }
+    }
+}
+
+/// 对外输出：永不返回密文与明文密码。
+#[derive(Debug, Serialize)]
+struct ConnectionView {
+    id: i64,
+    host: String,
+    port: i32,
+    user_name: String,
+    remark: String,
+    sort_order: i32,
+    group_name: String,
+    last_connected_at: i64,
+    protocol: String,
+    has_secret: bool,
+    secret_prefix: String,
+}
+
+impl From<&ConnectionItem> for ConnectionView {
+    fn from(c: &ConnectionItem) -> Self {
+        Self {
+            id: c.id,
+            host: c.host.clone(),
+            port: c.port,
+            user_name: c.user_name.clone(),
+            remark: c.remark.clone(),
+            sort_order: c.sort_order,
+            group_name: c.group_name.clone(),
+            last_connected_at: c.last_connected_at,
+            protocol: c.protocol.clone(),
+            has_secret: !c.secret_cipher.is_empty(),
+            secret_prefix: c.secret_cipher.chars().take(3).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct StateResp {
+    master_configured: bool,
+    unlocked: bool,
+    count: usize,
+    version: &'static str,
+    /// 是否配置了启动密码
+    launch_configured: bool,
+    /// 门禁是否放行（未配置 或 本会话已解锁）
+    launch_unlocked: bool,
+    /// 若处于锁定态，剩余秒数（0 = 未锁定）
+    launch_locked_seconds: u64,
+}
+
+async fn get_state(State(st): State<Shared>, h: HeaderMap) -> Response {
+    // /api/state 只需令牌：它是启动密码门禁的「状态查询」，门禁关着也必须能取
+    if let Err(resp) = require_token(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    Json(StateResp {
+        master_configured: repo.is_master_configured(),
+        unlocked: repo.has_master_key(),
+        count: repo.list_connections().map(|v| v.len()).unwrap_or(0),
+        version: env!("CARGO_PKG_VERSION"),
+        launch_configured: repo.launch_secret_configured(),
+        launch_unlocked: repo.launch_gate_open(),
+        launch_locked_seconds: now_launch_lock_remaining(&repo),
+    })
+    .into_response()
+}
+
+/// 当前时间（Unix 秒）下的启动密码锁定剩余秒数。
+fn now_launch_lock_remaining(repo: &Repo) -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    repo.launch_locked_remaining(now)
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Deserialize)]
+struct LaunchUnlockReq {
+    secret: String,
+}
+
+/// 启动密码解锁（门禁关着也能调）。
+async fn launch_unlock(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(body): Json<LaunchUnlockReq>,
+) -> Response {
+    if let Err(resp) = require_token(&st, &h) {
+        return resp;
+    }
+    let mut repo = st.repo.lock().unwrap();
+    use shulian_core::service_launch::LaunchUnlock;
+    match repo.unlock_launch(&body.secret, now_unix()) {
+        LaunchUnlock::Ok | LaunchUnlock::NotConfigured => Json(json!({"ok": true})).into_response(),
+        LaunchUnlock::Wrong { remaining } => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("启动密码错误，剩余 {remaining} 次尝试"), "remaining": remaining, "code": "wrong"})),
+        )
+            .into_response(),
+        LaunchUnlock::Locked { seconds } => (
+            StatusCode::LOCKED,
+            Json(json!({"error": format!("启动密码已锁定，请 {} 秒后重试", seconds), "seconds": seconds, "code": "locked"})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LaunchSetReq {
+    /// 新密码；为空 = 想移除启动密码（走 remove）。
+    new_secret: String,
+    #[serde(default)]
+    old_secret: String,
+    #[serde(default)]
+    remove: bool,
+}
+
+/// 设置/修改/移除启动密码（门禁关着也能调：改密码本身用 old_secret 校验）。
+async fn launch_set(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(body): Json<LaunchSetReq>,
+) -> Response {
+    if let Err(resp) = require_token(&st, &h) {
+        return resp;
+    }
+    let mut repo = st.repo.lock().unwrap();
+    let r = if body.remove {
+        repo.remove_launch_secret(&body.old_secret).map(|_| "已移除启动密码")
+    } else {
+        repo.set_launch_secret(
+            &body.new_secret,
+            if body.old_secret.is_empty() { None } else { Some(&body.old_secret) },
+            now_unix(),
+        )
+        .map(|_| "已保存启动密码")
+    };
+    match r {
+        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct UnlockReq {
+    pw: String,
+}
+
+async fn unlock(State(st): State<Shared>, h: HeaderMap, Json(body): Json<UnlockReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let mut repo = st.repo.lock().unwrap();
+    let ok = repo.unlock_master(&body.pw);
+    if ok {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        err(StatusCode::BAD_REQUEST, "主密码错误或未配置")
+    }
+}
+
+async fn lock(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let mut repo = st.repo.lock().unwrap();
+    repo.lock();
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn list_connections(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.list_connections() {
+        Ok(list) => {
+            let views: Vec<ConnectionView> = list.iter().map(ConnectionView::from).collect();
+            Json(views).into_response()
+        }
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+async fn create_connection(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(dto): Json<ConnectionFormDto>,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.create_connection(&ConnectionForm::from(dto)) {
+        Ok(item) => (StatusCode::CREATED, Json(ConnectionView::from(&item))).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+async fn update_connection(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(id): Path<i64>,
+    Json(dto): Json<ConnectionFormDto>,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.update_connection(id, &ConnectionForm::from(dto)) {
+        Ok(item) => Json(ConnectionView::from(&item)).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+async fn delete_connection(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.delete_connection(id) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReorderReq {
+    ids: Vec<i64>,
+}
+
+async fn reorder(State(st): State<Shared>, h: HeaderMap, Json(body): Json<ReorderReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.reorder(&body.ids) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeReq {
+    #[serde(default)]
+    ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Serialize)]
+struct ProbeResult {
+    id: i64,
+    online: bool,
+}
+
+/// 批量探活：20 并发上限（与现版 SemaphoreSlim(20) 一致）。用 spawn_blocking 避免阻塞 tokio worker。
+async fn probe(State(st): State<Shared>, h: HeaderMap, Json(body): Json<ProbeReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let targets: Vec<(i64, String, i32)> = {
+        let repo = st.repo.lock().unwrap();
+        match repo.list_connections() {
+            Ok(list) => list
+                .into_iter()
+                .filter(|c| match &body.ids {
+                    Some(ids) => ids.contains(&c.id),
+                    None => true,
+                })
+                .map(|c| (c.id, c.host, c.port))
+                .collect(),
+            Err(e) => return ApiError::from(e).into_response(),
+        }
+    };
+    let sem = Arc::new(tokio::sync::Semaphore::new(shulian_core::probe::MAX_CONCURRENCY));
+    let mut tasks = Vec::with_capacity(targets.len());
+    for (id, host, port) in targets {
+        let sem = sem.clone();
+        tasks.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok();
+            let online = tokio::task::spawn_blocking(move || {
+                shulian_core::probe::probe(&host, port, shulian_core::probe::DEFAULT_TIMEOUT_MS)
+            })
+            .await
+            .unwrap_or(false);
+            ProbeResult { id, online }
+        }));
+    }
+    let mut out = Vec::new();
+    for t in tasks {
+        if let Ok(r) = t.await {
+            out.push(r);
+        }
+    }
+    Json(out).into_response()
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsResp {
+    defaults: GlobalDefaultsView,
+}
+
+#[derive(Debug, Serialize)]
+struct GlobalDefaultsView {
+    resolution: String,
+    redirect_drive: bool,
+    local_drive_letter: String,
+    force_console: bool,
+    redirect_clipboard: bool,
+    sort_mode: String,
+}
+
+fn read_global(repo: &Repo) -> GlobalDefaultsView {
+    let g = |k: &str, d: &str| repo.get_setting(k).ok().flatten().unwrap_or_else(|| d.to_string());
+    GlobalDefaultsView {
+        resolution: g(shulian_core::db::keys::OPTION_RESOLUTION, "1920*1080"),
+        redirect_drive: g(shulian_core::db::keys::OPTION_REDIRECT_DRIVE, "1") == "1",
+        local_drive_letter: g(shulian_core::db::keys::OPTION_LOCAL_DRIVE_LETTER, "*"),
+        force_console: g(shulian_core::db::keys::OPTION_FORCE_CONSOLE, "0") == "1",
+        redirect_clipboard: g(shulian_core::db::keys::OPTION_REDIRECT_CLIPBOARD, "1") == "1",
+        sort_mode: g(shulian_core::db::keys::OPTION_SORT_MODE, "manual"),
+    }
+}
+
+async fn get_settings(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    Json(SettingsResp {
+        defaults: read_global(&repo),
+    })
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct PutSettingsReq {
+    resolution: String,
+    redirect_drive: bool,
+    local_drive_letter: String,
+    force_console: bool,
+    redirect_clipboard: bool,
+    sort_mode: String,
+}
+
+async fn put_settings(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PutSettingsReq>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    if b.sort_mode != "manual" && b.sort_mode != "recent" {
+        return err(StatusCode::BAD_REQUEST, "sort_mode 只能是 manual 或 recent");
+    }
+    let repo = st.repo.lock().unwrap();
+    let r = || -> Result<(), shulian_core::service::ServiceError> {
+        use shulian_core::db::keys;
+        repo.set_setting(keys::OPTION_RESOLUTION, &b.resolution)?;
+        repo.set_setting(keys::OPTION_REDIRECT_DRIVE, if b.redirect_drive { "1" } else { "0" })?;
+        repo.set_setting(keys::OPTION_LOCAL_DRIVE_LETTER, &b.local_drive_letter)?;
+        repo.set_setting(keys::OPTION_FORCE_CONSOLE, if b.force_console { "1" } else { "0" })?;
+        repo.set_setting(keys::OPTION_REDIRECT_CLIPBOARD, if b.redirect_clipboard { "1" } else { "0" })?;
+        repo.set_setting(keys::OPTION_SORT_MODE, &b.sort_mode)?;
+        Ok(())
+    };
+    match r() {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+async fn get_group(State(st): State<Shared>, h: HeaderMap, Path(name): Path<String>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.group_override(&name) {
+        Ok(Some(o)) => Json(o).into_response(),
+        Ok(None) => Json(Value::Null).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+async fn put_group(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Path(name): Path<String>,
+    Json(o): Json<GroupOptions>,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    match repo.set_group_override(&name, Some(&o)) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => ApiError::from(e).into_response(),
+    }
+}
+
+/// 连接：解密凭据 → 合并分组/全局选项 → 交给平台后端拉起。
+async fn connect(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let (opt, host, port) = {
+        let repo = st.repo.lock().unwrap();
+        let (item, plain) = match repo.connection_credentials(id) {
+            Ok(v) => v,
+            Err(e) => return ApiError::from(e).into_response(),
+        };
+        let g = read_global(&repo);
+        let (w, hh) = rdp::parse_resolution(&g.resolution);
+        let defaults = GlobalDefaults {
+            width: w,
+            height: hh,
+            redirect_local_drive: g.redirect_drive,
+            local_drive_letter: g.local_drive_letter,
+            force_console: g.force_console,
+            redirect_clipboard: g.redirect_clipboard,
+        };
+        let group = repo.group_override(&item.group_name).ok().flatten();
+        (
+            rdp::effective_options(&item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref()),
+            item.host.clone(),
+            item.port,
+        )
+    };
+    let launcher = st.launcher.clone();
+    let res = tokio::task::spawn_blocking(move || launcher.launch(&opt)).await;
+    match res {
+        Ok(Ok(())) => Json(json!({"ok": true, "host": host, "port": port})).into_response(),
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// 导出 .rdp 文本（不含密码；现版同语义）。
+async fn export_rdp(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = st.repo.lock().unwrap();
+    let (item, plain) = match repo.connection_credentials(id) {
+        Ok(v) => v,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
+    let g = read_global(&repo);
+    let (w, hh) = rdp::parse_resolution(&g.resolution);
+    let defaults = GlobalDefaults {
+        width: w,
+        height: hh,
+        redirect_local_drive: g.redirect_drive,
+        local_drive_letter: g.local_drive_letter,
+        force_console: g.force_console,
+        redirect_clipboard: g.redirect_clipboard,
+    };
+    let group = repo.group_override(&item.group_name).ok().flatten();
+    let opt: RdpOptions = rdp::effective_options(
+        &item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref(),
+    );
+    let content = rdp::build_rdp_content(&opt);
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        content,
+    )
+        .into_response()
+}
+
+// ---- 本机远程桌面服务（需管理员：写操作走 helper + UAC，只读不弹 UAC）----
+
+async fn local_rdp_status(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let admin = st.admin.clone();
+    match tokio::task::spawn_blocking(move || admin.status()).await {
+        Ok(Ok(s)) => Json(json!({
+            "enabled": s.enabled,
+            "port": s.port,
+            "listening": s.listening,
+            "elevated": s.elevated,
+        }))
+        .into_response(),
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LocalEnabledReq {
+    enabled: bool,
+}
+
+async fn local_rdp_enabled(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(b): Json<LocalEnabledReq>,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let admin = st.admin.clone();
+    match tokio::task::spawn_blocking(move || admin.set_enabled(b.enabled)).await {
+        Ok(Ok(())) => Json(json!({"ok": true})).into_response(),
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct LocalPortReq {
+    port: u16,
+}
+
+async fn local_rdp_port(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    Json(b): Json<LocalPortReq>,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    if b.port == 0 {
+        return err(StatusCode::BAD_REQUEST, "端口范围必须在 1 到 65535 之间。");
+    }
+    let admin = st.admin.clone();
+    match tokio::task::spawn_blocking(move || admin.set_port(b.port)).await {
+        Ok(Ok(())) => Json(json!({"ok": true})).into_response(),
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ---- 静态 UI（嵌入二进制）----
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../ui"]
+struct UiAssets;
+
+async fn index() -> Response {
+    match UiAssets::get("index.html") {
+        Some(f) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            f.data.into_owned(),
+        )
+            .into_response(),
+        None => err(StatusCode::NOT_FOUND, "UI 未构建（ui/index.html 缺失）"),
+    }
+}
+
+async fn asset(Path(path): Path<String>) -> Response {
+    // 拒绝路径穿越
+    if path.contains("..") || path.starts_with('/') {
+        return err(StatusCode::BAD_REQUEST, "非法路径");
+    }
+    match UiAssets::get(&path) {
+        Some(f) => {
+            let mime = mime_guess::from_path(&path).first_or_octet_stream();
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, mime.as_ref())],
+                f.data.into_owned(),
+            )
+                .into_response()
+        }
+        None => err(StatusCode::NOT_FOUND, "资源不存在"),
+    }
+}
+
+/// 空 favicon：避免浏览器默认请求 /favicon.ico 产生 404 噪音。
+async fn favicon() -> Response {
+    (StatusCode::NO_CONTENT).into_response()
+}
+
+/// 探活：免令牌（CI / 壳探活用），只回状态码与极简文本，不泄露任何业务数据。
+async fn healthz() -> Response {
+    (StatusCode::OK, "ok").into_response()
+}
+
+pub fn router(state: Shared) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/healthz", get(healthz))
+        .route("/favicon.ico", get(favicon))
+        .route("/api/state", get(get_state))
+        .route("/api/launch/unlock", post(launch_unlock))
+        .route("/api/launch/set", post(launch_set))
+        .route("/api/local-rdp/status", get(local_rdp_status))
+        .route("/api/local-rdp/enabled", post(local_rdp_enabled))
+        .route("/api/local-rdp/port", post(local_rdp_port))
+        .route("/api/session/unlock", post(unlock))
+        .route("/api/session/lock", post(lock))
+        .route("/api/connections", get(list_connections).post(create_connection))
+        .route("/api/connections/reorder", post(reorder))
+        .route("/api/connections/{id}", put(update_connection).delete(delete_connection))
+        .route("/api/connections/{id}/connect", post(connect))
+        .route("/api/connections/{id}/rdp", get(export_rdp))
+        .route("/api/probe", post(probe))
+        .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/groups/{name}", get(get_group).put(put_group))
+        .route("/assets/{*path}", get(asset))
+        .with_state(state)
+}
+
+/// 平台本机保护器（D1$/L1$）工厂：Windows=DPAPI；Linux=machine-id 派生 L1$。
+#[cfg(windows)]
+pub fn platform_protector() -> Box<dyn shulian_core::crypto::LocalProtector + Send + Sync> {
+    shulian_platform_win::protector()
+}
+
+#[cfg(not(windows))]
+pub fn platform_protector() -> Box<dyn shulian_core::crypto::LocalProtector + Send + Sync> {
+    shulian_platform_linux::protector()
+}
+
+/// 平台 RDP 拉起器工厂：Windows=mstsc 后端；Linux=xfreerdp；其他=占位。
+#[cfg(windows)]
+pub fn platform_launcher() -> Arc<dyn RdpLauncher> {
+    Arc::new(shulian_platform_win::launcher::WinRdpLauncher::new())
+}
+
+#[cfg(not(windows))]
+pub fn platform_launcher() -> Arc<dyn RdpLauncher> {
+    match shulian_platform_linux::XFreeRdpLauncher::new() {
+        Ok(l) => Arc::new(l),
+        Err(_) => Arc::new(shulian_core::platform::UnavailableLauncher),
+    }
+}
+
+/// 平台本机远程桌面管理工厂：Windows 走 helper（写）+ 注册表（读）；其他平台占位。
+#[cfg(windows)]
+pub fn platform_admin() -> Arc<dyn LocalServerAdmin> {
+    Arc::new(shulian_platform_win::helper_client::WinServerAdmin::new())
+}
+
+#[cfg(not(windows))]
+pub fn platform_admin() -> Arc<dyn LocalServerAdmin> {
+    Arc::new(shulian_core::platform::UnavailableServerAdmin)
+}
+
+/// 生成启动期随机令牌（128-bit hex）。
+pub fn generate_token() -> String {
+    use rand::RngCore;
+    let mut b = [0u8; 16];
+    rand::rng().fill_bytes(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 绑定 127.0.0.1（端口 0 = 随机），返回监听地址。
+pub async fn bind_loopback(preferred: u16) -> std::io::Result<(tokio::net::TcpListener, SocketAddr)> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], preferred));
+    let l = tokio::net::TcpListener::bind(addr).await?;
+    let local = l.local_addr()?;
+    Ok((l, local))
+}

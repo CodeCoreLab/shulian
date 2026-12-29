@@ -1,0 +1,14 @@
+[package]
+name = "shulian-platform-linux"
+version = "0.1.0"
+edition = "2021"
+description = "枢联 Linux 平台层：xfreerdp 拉起 + machine-id 派生的 L1$ 本机保护器"
+
+[dependencies]
+shulian-core = { path = "../core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+shulian-core = { path = "../core" }

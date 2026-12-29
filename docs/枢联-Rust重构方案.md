@@ -1,0 +1,167 @@
+# 枢联（xmdesktop）Rust 重构方案 v1
+
+> 2026-12-29 · 已定方向：① 全量 Rust（含更新器）② 提权拆分 ③ UI 复用现成组件库
+> 状态：设计定稿待开工；代码骨架 `shulian-rs/crates/core` 已可编译、11 个单测通过、M1$ 密文与 Python/cryptography 交叉验证通过
+
+## 1. 目标与产物矩阵
+
+一条代码产四件（`crates/core` + `ui/` 一份）：
+
+| 产物 | 形态 | 壳 | 运行时依赖 |
+|---|---|---|---|
+| `枢联.exe`（Win x64） | 桌面窗口 | Tauri 2 | WebView2（Win11 自带，Win10 检测后安装 bootstrapper） |
+| `shulian-linux-x64` | 本地服务 + 浏览器 UI | 无壳（axum） | `xfreerdp`（FreeRDP 2/3） |
+| `shulian-linux-arm64` | 同上 | 无壳 | 同上 |
+| `StarCodeDevUpdater.exe` | 更新器 | 无壳 | 无（Rust 重写，Ed25519 验签） |
+
+零 .NET 依赖。Linux 端不套 WebView：麒麟/UOS 的 WebKitGTK 4.1 版本不可控，走系统浏览器把未知数清零（与 prompt-forge / token-console 同构）。
+
+## 2. Workspace 布局
+
+```
+shulian-rs/
+├── Cargo.toml                 [workspace]
+├── crates/
+│   ├── core/                  ★ 平台无关（已落地 922 行 + 11 测试）
+│   │   ├── model.rs           ConnectionItem / OnlineStatus / GroupOptions
+│   │   ├── db.rs              SQLite（schema 与现版逐列一致）+ 迁移 + 备份导入导出
+│   │   ├── crypto.rs          D1$/M1$/L1$ 三前缀 + PBKDF2 派生（主密码）
+│   │   ├── rdp.rs             .rdp 生成 + 分组覆盖合并 + 分辨率解析
+│   │   ├── probe.rs           批量探活（20 并发信号量，1.5s 超时）← 待写
+│   │   └── service.rs         连接 CRUD / 排序 / 校验 ← 待写
+│   ├── server/                axum 绑 127.0.0.1 + rust-embed(ui) + 会话 token
+│   ├── platform-win/          #[cfg(windows)]：DPAPI / CredWriteW / mstsc / 注册表 / netsh / WinEvent 钩子
+│   ├── platform-linux/        #[cfg(unix)]：machine-id 派生 L1$ / xfreerdp / xrdp 管理
+│   ├── updater/               StarCodeDevUpdater（Rust，Ed25519 + SHA-256 验签 + 自替换）
+│   └── tauri-shell/           Windows 外壳：托盘 / 单实例 / 自启 / 窗口
+└── ui/                        单份 HTML+JS+CSS（嵌入 server，Tauri 指向 127.0.0.1:随机端口）
+```
+
+依赖方向严格单向：`core ← server ← platform-*`；`tauri-shell → server`。`core` 内不得出现 `#[cfg(windows)]`。
+
+## 3. 兼容性硬事实（已在源码核实）
+
+| 项 | 现版实现 | Rust 对齐方式 |
+|---|---|---|
+| `data.db` schema | `Connections(Id,Host,Port,UserName,Password,Remark,SortOrder,GroupName,LastConnectedAt,Protocol)` + `Settings(Key,Value)`，`schema.version=2` | 逐列同名建表 + 幂等 ALTER，老库直开不迁移 |
+| `M1$` 密文 | `base64(nonce12 ‖ tag16 ‖ cipher)`，PBKDF2-HMAC-SHA256 200k（主密码派生） | 已实现；用 Python `cryptography` 生成的密文交叉解密通过（`crates/core/examples/xcheck.rs`） |
+| `D1$` 密文 | `base64(DPAPI(plain, "RemoteDesktopPlus.Salt.v1"))`，CurrentUser | `platform-win` 用 `windows` crate `CryptProtectData/UnprotectData`，熵串逐字节一致 |
+| 启动密码 | `base64(PBKDF2(pw, salt16, 200k, 32))` + FixedTimeEquals | `hash_launch_secret / verify_launch_secret` 已实现 |
+| `.rdp` 键序 | full address → username → prompt for credentials → auth level → credssp → screen mode → desktopwidth/height → redirectclipboard → drivestoredirect → console | `build_rdp_content` 已实现，6 个单测固定键序/注入/盘符 |
+| 凭据目标 | `TERMSRV/<host>`（mstsc 只认这个前缀） | `platform-win` 常量，写 `CredWriteW` |
+| 临时 .rdp | `%TEMP%\RemoteDesktopPlus\<host>_<port>_<pid>_<seq>_<rand>.rdp`，UTF-16LE | 同名目录同名格式，UTF-16LE（mstsc 需要） |
+| 探活 | TCP 连接，1.5s 超时，20 并发上限 | tokio + Semaphore(20) |
+
+`M1$` 跨语言已实测，`D1$` 只能真机验证（需 Windows DPAPI，本机可测）。
+
+## 4. 提权拆分（用户已定）
+
+现版整个 exe `requireAdministrator`（连读数据库都要提权）。新版：
+
+| 组件 | 权限 | 职责 |
+|---|---|---|
+| `枢联.exe` / `shulian-server` | **普通用户** | 全部连接管理、加密、探活、拉起 mstsc/xfreerdp |
+| `shulian-helper.exe` | `requireAdministrator`（UAC 弹窗按次） | 只做三件事：读/改 `Terminal Server` 注册表（`fDenyTSConnections`/`PortNumber`）、netsh 防火墙规则、查询监听端口 |
+
+调用协议：主程序 `ShellExecuteW` + `runas` 启动 helper，stdin 传 JSON 请求，stdout 回 JSON 结果；helper 校验调用方同目录签名/路径后执行，**不接受任意命令**（白名单 op：`rdp_status` / `set_rdp_enabled` / `set_rdp_port` / `listen_port`）。
+
+副作用与收益：
+- 安装包要多带一个 helper exe；NSIS 安装脚本与 `StarCodeDevUpdater` 自更新要管两个文件（更新器按清单多资产升级）
+- 收益：UI/数据库/凭据操作不再要管理员，攻击面从「整个进程提权」缩到「一个只做注册表/netsh 的 helper」
+
+## 5. 更新器 Rust 重写（用户已定）
+
+现版 `StarCodeDevUpdater`（C#，726 行，Org.BouncyCastle Ed25519）。规格照抄：
+
+- 配置 `ToolConfig`（`tool_id/version/repository/asset_prefix/public_key/…`）
+- 拉 `{base}/releases/latest/download/update.json` + `update.json.sig`，验签载荷 = `tool_id\nversion\nasset\nsha256\nsize\n`
+- 清单校验：`schema==1`、`asset == "{asset_prefix}-{version}-setup.exe"`、`size ≤ 4GiB`、版本严格 `x.y.z` 且大于当前
+- 下载：流式 SHA-256 + 长度比对，不符即删文件；重定向上限 6 次；仅 HTTPS（允许 loopback 测试）
+- 替换：旧版备份 → 覆盖 → 重启；失败回滚旧版并写日志
+- Rust 依赖：`ed25519-dalek`、`sha2`、`reqwest`(rustls)、`serde_json`
+
+## 6. UI 组件库选型（新增决策）
+
+约束：Win 端 WebView2（Chromium 157，现代 CSS 全支持）；**Linux 端是麒麟/UOS 系统自带浏览器**（Firefox ESR 系 / 奇安信 Chromium，版本常落后 3~5 年）——同一份 UI 要在两边都能看。
+
+实测两代候选（`npm` 包下载后逐文件 grep）：
+
+| 项 | Web Awesome 3.16（Shoelace 继任） | Shoelace 2.20（已冻结） |
+|---|---|---|
+| 许可 | MIT（Core 免费，Pro 付费） | MIT |
+| 维护 | 活跃（Fonticons 团队） | 官方声明 sunset、不接 PR |
+| 组件数 | 81 | 58 |
+| 现代 CSS 依赖 | `@layer`、`color-mix`×14、`oklch`×2、`:has()` | **0 命中**（chunks/components/themes 全扫） |
+| 浏览器 API | ElementInternals 等 | ResizeObserver、可选链 |
+| 体积（按需引入） | dist-cdn 全量 3.1MB 压缩包 | chunks 996K + components 897K + themes 82K；图标 4.2MB 可按需 |
+| 老浏览器（FF78 / Chromium 80）| 主题 token 与层叠直接失效 | 可用 |
+
+**结论：选 Shoelace 2.20 冻结版（MIT，vendored 进仓库 `ui/vendor/shoelace/`），只引用的组件打进 embed：**
+- `button / input / textarea / select / option / checkbox / switch / dialog / dropdown / menu / menu-item / tab-group / tab / tab-panel / tag / tooltip / icon / spinner / dropdown / details / divider / skeleton / badge`
+- 图标：不用它 4.2MB 全量图标，只拷用到的 10~15 个 SVG（复制/删除/刷新/加号/眼睛/警告/设置/搜索/上下箭头）
+- 拖拽排序：`SortableJS 1.15`（45KB，MIT，无依赖）；不用 Shoelace 的无法满足「跨表行+分组长按」需求
+- 主题：现版 `Colors.xaml` 设计令牌 1:1 映射成 CSS 变量（`--sl-color-primary-600: #2563EB` 等），保持蓝白外观与品牌一致
+
+禁止项：不引 React/Vue（Vite/打包器都不上，纯 ES module + `rust-embed`）；不引 Tailwind（引入构建链，桌面端收益为零）。
+
+## 7. 分期与验收
+
+| 期 | 内容 | 验收（可运行检查） | 估时 |
+|---|---|---|---|
+| P0 骨架 | workspace + core（model/db/crypto/rdp/probe/service）+ 单测 | `cargo test -p shulian-core` 全绿；老 `data.db` 副本打开读出 1 条连接 | 2 日（core 已过半）|
+| P1 服务层 | axum 路由（connections/connect/probe/settings/master/crypto）+ 会话 token + rust-embed 占位 UI | curl 走通 CRUD + 主密码解锁 + 探活；`127.0.0.1` 绑定断言 | 2 日 |
+| P2 平台层 | platform-win（DPAPI/CredWriteW/mstsc/注册表/netsh）+ platform-linux（xfreerdp/L1$） | Win 真机连一次 RDP；`D1$` 老密文能解；Linux x64 产物 ELF 断言 | 3 日 |
+| P3 UI | 连接列表/分组/设置/主密码对话框 + Shoelace 主题令牌 | 浏览器实测截图：新增→连接→探活→导出 .rdp | 3 日 |
+| P4 壳与提权 | tauri-shell 托盘/单实例/自启 + shulian-helper + 安装脚本 | 非管理员启动 → 改端口弹一次 UAC → 注册表生效 | 2 日 |
+| P5 更新器 | updater crate + CI 签名清单对接 | 现有 `update.json` 验签通过；篡改签名被拒 | 1.5 日 |
+| P6 CI/发布 | GitHub Actions 双平台（windows-latest + ubuntu-24.04 + ubuntu-24.04-arm）| 三产物齐、smoke 探活 200、arm64 ELF 断言 | 1 日 |
+
+总计 ≈ 14.5 人日。P0 已完成约 40%（core 922 行/11 测试）。
+
+## 8. 不做清单（v1）
+
+- 不保留 WPF 版双轨（重写后旧版冻结，只留 `data.db` 读兼容）
+- 不内嵌 FreeRDP 库（Linux 走 CLI 拉起 xfreerdp）
+- Linux 端不做托盘（守护模式 + XDG autostart + 浏览器面板）
+- 不迁移 `StarCodeDevUpdater` 的 `STARCODEDEV_UPDATE_BASE_URL` 之外的非标准配置
+- 不做多协议（SSH/VNC 内嵌）——沿用现版边界
+
+## 9. 风险
+
+| # | 风险 | 缓解 |
+|---|---|---|
+| 1 | 本机缺 VS Build Tools（Tauri 2 要 MSVC 链接器，现在只有 GNU target + MinGW gcc） | P4 前装 Build Tools 或全程用 GNU target 试跑；已在 README 记两条路径 |
+| 2 | 麒麟浏览器不支持 ES module 的 `import` map | Shoelace 走相对路径 ES module，不用 import map |
+| 3 | DPAPI 密文跨机/跨用户失效（现版已知） | 保持同语义；文档中写明 D1$ 不跨机 |
+| 4 | 提权 helper 被滥用 | 白名单 op + 同目录校验 + 不接任意命令 |
+| 5 | WebView2 在旧 Win10 缺失 | 安装包内置 Evergreen Bootstrapper，启动前检测 |
+
+
+## 10. 进度（2026-12-30 更新）
+
+| 期 | 状态 | 证据 |
+|---|---|---|
+| P0 core | 完成 | 1660 行；core 13 单测 + 4 db 集成 + 6 service 集成全绿 |
+| P1 服务层 | 完成 | crates/server：axum 16 路由 + 令牌鉴权 + rust-embed UI；HTTP 集成测试 5 条（鉴权/密码不回显/导出不含密码/后台缺失报 502/路径穿越） |
+| P2 Windows 平台层 | 完成 | crates/platform-win：DPAPI(D1$) + CredWriteW/DeleteW + mstsc 拉起 + 引用计数延迟清理；D1$ 旧密文实测解开（examples/d1check，明文 11 字符，不回显）；5 测试全绿 |
+| P3 UI | 完成（最小可用） | Shoelace 2.20 vendored（cdn 自包含版 2.2MB）+ SortableJS + Colors.xaml 令牌映射；连接列表/筛选/分组/新建编辑/拖拽排序/设置页/主密码对话框；Chrome 无头截图验证 0 报错 0 404 |
+| P4 Tauri 壳 + helper | 未做 | 需 MSVC Build Tools（CI windows-latest 自带 VS，本地没有） |
+| P5 更新器 Rust 化 | 未做 | 规格见 §5 |
+| P6 CI | 已写 | .github/workflows/build.yml：windows-latest 跑 test；win-msvc / linux-x64 / linux-arm64 三 runner 原生编译 + readelf 断言 + win 冒烟（healthz 200 / 无令牌 401 / 带令牌 200） |
+
+### 已完成件的事实
+
+- 全 workspace 测试 33 用例全绿（GNU target 本机可编：`PATH=/c/mingw64/bin:$PATH cargo test --workspace`）
+- shulian-server 冒烟：/healthz 200、无令牌 401、带令牌 200、静态 UI 200、/favicon.ico 204
+- UI 坑位：ui/vendor/shoelace 必须用 CDN 自包含版（dist 版含 lit 裸导入，浏览器加载就报错）；图标在 ui/vendor/shoelace/assets/icons/（20 个），data-shoelace 属性指向 /assets/vendor/shoelace
+
+### 遗留（下一步）
+
+| # | 事项 | 说明 |
+|---|---|---|
+| 1 | Tauri 壳 | 需要 MSVC Build Tools，本地缺；CI runner 上有 |
+| 2 | shulian-helper 提权进程 | 白名单 op + runas，未写 |
+| 3 | updater crate | Ed25519 验签 + 流式 SHA-256，规格见 §5，未写 |
+| 4 | Linux platform crate | machine-id 派生 L1$ 已有（AesLocalProtector）；xfreerdp 拉起未写 |
+| 5 | 启动密码（launch secret） | core 有 hash/verify + Settings 键，API/UI 未接 |
+| 6 | 本机远程桌面页 | UI 占位，helper 未接所以只显示提示 |

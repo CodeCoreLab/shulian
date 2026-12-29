@@ -1,0 +1,22 @@
+[package]
+name = "shulian-shell"
+version = "0.1.0"
+edition = "2021"
+description = "枢联 Windows 桌面外壳（Tauri 2）：单实例 / 托盘 / 自启 / 内嵌本地服务"
+
+[[bin]]
+name = "shulian"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shulian-server = { path = "../server" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+axum = "0.8"
+shulian-core = { path = "../core" }

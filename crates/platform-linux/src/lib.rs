@@ -1,0 +1,22 @@
+//! platform-linux：Linux（麒麟 / UOS / Ubuntu）平台层。
+//!
+//! - `protector()`：machine-id 派生的 L1$ 保护器（与 B′ 分支同密钥域，见 core::crypto::local_key）
+//! - `XFreeRdpLauncher`：xfreerdp 参数化拉起，**密码经 stdin 传入（/from:stdin），参数面零密码**
+//! - `local.rs`：machine-id 读取
+//!
+//! 设计对齐 B′ 分支 `LinuxRdpBackend.cs`（BuildXfreerdpArgs），但用 Rust 重写且只保留
+//! 跨 FreeRDP 2.x/3.x 稳定参数（`/v:` `/u:` `/f` `/window` `/w:` `/h:` `/cert:ignore`
+//! `/sec:tls` `/clipboard` `/drive:` `/from:stdin`）。
+
+pub mod local;
+pub mod xfreerdp;
+
+pub use xfreerdp::XFreeRdpLauncher;
+
+use shulian_core::crypto::{AesLocalProtector, LocalProtector, PREFIX_LOCAL};
+
+/// Linux 本机保护器：machine-id + 固定域串 → SHA-256 → Aes256Gcm。
+/// machine-id 缺失时返回明显不可用的保护器（不会回退到弱密钥）。
+pub fn protector() -> Box<dyn LocalProtector + Send + Sync> {
+    Box::new(AesLocalProtector::new(&local::machine_id_or_fallback(), PREFIX_LOCAL))
+}

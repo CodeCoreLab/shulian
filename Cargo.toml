@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/server", "crates/platform-win", "crates/platform-linux", "crates/helper", "crates/updater"]
+exclude = ["crates/tauri-shell"]

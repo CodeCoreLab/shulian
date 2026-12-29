@@ -1,0 +1,22 @@
+[package]
+name = "shulian-helper"
+version = "0.1.0"
+edition = "2021"
+description = "枢联提权 helper：仅执行白名单 op（rdp_status / set_rdp_enabled / set_rdp_port / listen_port / elevation）"
+
+[[bin]]
+name = "shulian-helper"
+path = "src/main.rs"
+# 该 bin 嵌了 requireAdministrator manifest：cargo test 生成的测试 harness 在
+# 非提权会话里起不来（os error 740）。协议单测在 core::server_ops，这里关掉 harness。
+test = false
+
+[dependencies]
+shulian-core = { path = "../core" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+shulian-platform-win = { path = "../platform-win" }
+
+[build-dependencies]
+embed-resource = "3.0"

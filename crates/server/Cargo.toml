@@ -1,0 +1,26 @@
+[package]
+name = "shulian-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+shulian-core = { path = "../core" }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+mime_guess = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+rand = "0.9"
+rusqlite = { version = "0.37", features = ["bundled"] }
+tower = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+shulian-platform-win = { path = "../platform-win" }
+
+[target.'cfg(not(windows))'.dependencies]
+shulian-platform-linux = { path = "../platform-linux" }
+
+[dev-dependencies]
+http-body-util = "0.1"

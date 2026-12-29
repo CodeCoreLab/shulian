@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>枢联</title>
+  <link rel="stylesheet" href="assets/vendor/shoelace/light.css">
+  <link rel="stylesheet" href="assets/app.css">
+  <script data-shoelace="/assets/vendor/shoelace" type="module" src="assets/vendor/shoelace/components/button/button.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/input/input.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/textarea/textarea.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/select/select.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/option/option.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/switch/switch.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/checkbox/checkbox.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/dialog/dialog.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/dropdown/dropdown.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/menu/menu.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/menu-item/menu-item.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/tag/tag.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/tooltip/tooltip.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/spinner/spinner.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/badge/badge.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/divider/divider.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/icon/icon.js"></script>
+  <script type="module" src="assets/vendor/shoelace/components/icon-button/icon-button.js"></script>
+  <script src="assets/vendor/Sortable.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark">枢</div>
+      <div class="brand-name">枢联</div>
+      <div class="brand-ver" id="ver">v-</div>
+    </div>
+    <button class="nav-item" data-page="connections" aria-current="page">连接管理</button>
+    <button class="nav-item" data-page="settings">设置</button>
+    <button class="nav-item" data-page="server">本机远程桌面</button>
+    <div class="nav-spacer"></div>
+    <div class="nav-foot" id="lockState">主密码：未配置</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <h1 id="pageTitle">连接管理</h1>
+      <span class="meta" id="pageMeta"></span>
+      <span class="push"></span>
+      <sl-button id="btnUnlock" size="small" hidden>解锁</sl-button>
+      <sl-button id="btnLock" size="small" hidden>锁定</sl-button>
+      <sl-button id="btnScan" size="small">扫描在线</sl-button>
+      <sl-button id="btnNew" size="small" variant="primary">＋ 新建</sl-button>
+    </header>
+
+    <section class="content" id="page-connections">
+      <div class="toolbar">
+        <sl-input id="filter" size="small" placeholder="筛选主机 / 用户 / 备注" clearable style="width:260px"></sl-input>
+        <sl-select id="groupFilter" size="small" placeholder="全部分组" clearable style="width:150px"></sl-select>
+        <span class="push"></span>
+        <span class="meta" id="scanInfo"></span>
+      </div>
+      <div class="card" style="padding:4px 6px">
+        <table class="conn">
+          <thead>
+            <tr>
+              <th style="width:26px"></th>
+              <th style="width:64px">状态</th>
+              <th>主机</th><th style="width:70px">端口</th><th>用户</th>
+              <th>分组</th><th>备注</th><th style="width:150px">最近连接</th><th style="width:150px">操作</th>
+            </tr>
+          </thead>
+          <tbody id="rows"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="content" id="page-settings" hidden>
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:14px">显示与挂载（全局默认）</h3>
+        <div class="form-grid">
+          <label>分辨率</label>
+          <sl-input id="setResolution" size="small" placeholder="1920*1080，留空=全屏"></sl-input>
+          <label>共享本地磁盘</label>
+          <sl-switch id="setRedirectDrive"></sl-switch>
+          <label>共享盘符</label>
+          <sl-input id="setDriveLetter" size="small" placeholder="* 表示全部盘符；或 D"></sl-input>
+          <label>共享剪贴板</label>
+          <sl-switch id="setClipboard"></sl-switch>
+          <label>强制控制台模式</label>
+          <sl-switch id="setConsole"></sl-switch>
+          <label>排序方式</label>
+          <sl-select id="setSortMode" size="small">
+            <sl-option value="manual">手工拖拽</sl-option>
+            <sl-option value="recent">按最近连接</sl-option>
+          </sl-select>
+        </div>
+        <div class="form-actions">
+          <sl-button size="small" variant="primary" id="btnSaveSettings">保存设置</sl-button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:14px">
+        <h3 style="margin:0 0 4px;font-size:14px">启动密码</h3>
+        <p class="hint" id="launchHint">未设置：任何人打开本工具都能看到连接列表。</p>
+        <div class="form-grid">
+          <label id="launchOldLabel">原启动密码</label>
+          <sl-input id="launchOld" size="small" type="password" password-toggle hidden></sl-input>
+          <label>新启动密码</label>
+          <sl-input id="launchNew" size="small" type="password" password-toggle placeholder="留空 = 不修改"></sl-input>
+        </div>
+        <div class="form-actions">
+          <sl-button size="small" variant="primary" id="btnLaunchSave">保存启动密码</sl-button>
+          <sl-button size="small" variant="danger-outline" id="btnLaunchRemove" hidden>移除启动密码</sl-button>
+        </div>
+      </div>
+    </section>
+
+    <section class="content" id="page-server" hidden>
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:14px">本机远程桌面服务</h3>
+        <div class="form-grid">
+          <label>远程桌面（RDP 服务）</label>
+          <div style="display:flex;align-items:center;gap:10px">
+            <sl-switch id="srvEnabled"></sl-switch>
+            <span class="meta" id="srvEnabledText">—</span>
+          </div>
+          <label>当前端口</label>
+          <div style="display:flex;align-items:center;gap:10px">
+            <sl-input id="srvPort" size="small" type="number" style="width:110px"></sl-input>
+            <sl-button size="small" variant="primary" id="btnSrvPort">修改端口</sl-button>
+            <span class="meta" id="srvListen"></span>
+          </div>
+          <label>权限</label>
+          <div style="display:flex;align-items:center;gap:10px">
+            <sl-tag size="small" id="srvElevTag">—</sl-tag>
+            <span class="meta">修改开关/端口时由独立提权 helper 执行（会弹一次 UAC）</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <sl-button size="small" id="btnSrvRefresh">刷新状态</sl-button>
+        </div>
+        <p class="hint" id="srvHint" style="margin-top:10px">
+          只读状态不需要管理员权限；改端口按「先放行新端口 → 再改注册表 → 最后删旧规则」执行，任一步失败自动回滚。
+        </p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<sl-dialog id="dlgEdit" label="新建连接" style="--width:440px">
+  <div class="field"><label>主机 *</label><sl-input id="fHost" size="small" placeholder="例如 10.1.1.100"></sl-input></div>
+  <div class="field"><label>端口</label><sl-input id="fPort" size="small" type="number" value="3389"></sl-input></div>
+  <div class="field"><label>用户名</label><sl-input id="fUser" size="small" value="Administrator"></sl-input></div>
+  <div class="field"><label>密码（留空 = 保留原密码）</label><sl-input id="fPass" size="small" type="password" password-toggle></sl-input></div>
+  <div class="field"><label>分组</label><sl-input id="fGroup" size="small"></sl-input></div>
+  <div class="field"><label>备注</label><sl-input id="fRemark" size="small"></sl-input></div>
+  <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
+    <sl-button id="btnCancel" size="small">取消</sl-button>
+    <sl-button id="btnSave" size="small" variant="primary">保存</sl-button>
+  </div>
+</sl-dialog>
+
+<sl-dialog id="dlgUnlock" label="解锁主密码" style="--width:360px">
+  <div class="field"><label>主密码</label><sl-input id="mPass" size="small" type="password" password-toggle></sl-input></div>
+  <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
+    <sl-button id="btnUnlockCancel" size="small">取消</sl-button>
+    <sl-button id="btnUnlockOk" size="small" variant="primary">解锁</sl-button>
+  </div>
+</sl-dialog>
+
+<sl-dialog id="dlgGroup" label="分组设置" style="--width:420px">
+  <div class="field"><label>分组名</label><sl-input id="gName" size="small" disabled></sl-input></div>
+  <div class="field"><label>分辨率（留空=继承全局）</label><sl-input id="gResolution" size="small" placeholder="如 1920*1080"></sl-input></div>
+  <div class="field"><label>共享剪贴板</label>
+    <div style="display:flex;gap:10px;align-items:center">
+      <sl-checkbox id="gCbEnable" size="small">覆盖</sl-checkbox><sl-switch id="gCb" size="small"></sl-switch>
+    </div>
+  </div>
+  <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
+    <sl-button id="btnGroupCancel" size="small">取消</sl-button>
+    <sl-button id="btnGroupSave" size="small" variant="primary">保存</sl-button>
+  </div>
+</sl-dialog>
+
+<sl-dialog id="dlgLaunchGate" label="请输入启动密码" style="--width:380px">
+  <p class="hint" id="launchGateHint" style="margin:0 0 10px"></p>
+  <div class="field"><label>启动密码</label><sl-input id="gateSecret" size="small" type="password" password-toggle></sl-input></div>
+  <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
+    <sl-button id="btnGateOk" size="small" variant="primary">解锁</sl-button>
+  </div>
+</sl-dialog>
+
+<div id="toast"></div>
+<script src="assets/app.js"></script>
+</body>
+</html>

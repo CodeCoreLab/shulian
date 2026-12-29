@@ -1,0 +1,188 @@
+//! Linux xfreerdp 拉起器（对齐 B′ 分支 LinuxRdpLauncher 的契约）。
+//!
+//! 安全契约（与 Windows mstsc 后端一致）：**密码绝不进进程命令行**。
+//! xfreerdp 2.2+ / 3.x 支持 `/from:stdin`：从 stdin 读一行作为密码。
+//!
+//! 参数表只取 2.x/3.x 稳定项（不碰 `/kbd`、`/multimedia` 这类两代有差异的开关）：
+//! `/v:<host>:<port>` `/u:<user>` `/f|/window` `/w:` `/h:` `/cert:ignore` `/sec:tls`
+//! `/clipboard` `/drive:` `/admin` `/from:stdin`。
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use shulian_core::platform::{LaunchError, LaunchResult, RdpLauncher};
+use shulian_core::rdp::RdpOptions;
+
+/// 构造 xfreerdp 参数（纯函数，便于单测断言「参数面零密码」）。
+pub fn build_args(opt: &RdpOptions) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    args.push(format!("/v:{}:{}", opt.host, opt.port));
+    args.push(format!("/u:{}", opt.user_name));
+    let has_size = matches!((opt.width, opt.height), (Some(w), Some(h)) if w > 0 && h > 0);
+    if has_size {
+        args.push("/window".into());
+        args.push(format!("/w:{}", opt.width.unwrap()));
+        args.push(format!("/h:{}", opt.height.unwrap()));
+    } else {
+        args.push("/f".into());
+    }
+    // 自签证书是内网常态（现版 mstsc 同样不校验），显式忽略
+    args.push("/cert:ignore".into());
+    args.push("/sec:tls".into());
+    if opt.redirect_clipboard {
+        args.push("/clipboard".into());
+    }
+    if opt.force_console {
+        args.push("/admin".into());
+    }
+    if opt.redirect_local_drive {
+        // Linux 端只有「绝对路径」才有意义；Windows 盘符规格（D:\;\ / *）在 Linux 无对应物，直接忽略
+        let spec = opt.local_drive_letter.trim();
+        if spec.starts_with('/') {
+            args.push(format!("/drive:local,{spec}"));
+        }
+    }
+    if !opt.secret.is_empty() {
+        args.push("/from:stdin".into());
+    }
+    args
+}
+
+/// 依次尝试的二进制名（FreeRDP 2.x 叫 xfreerdp，3.x 在部分发行版叫 xfreerdp3）。
+const BINARIES: [&str; 3] = ["xfreerdp", "/usr/bin/xfreerdp", "xfreerdp3"];
+
+fn find_binary() -> Option<&'static str> {
+    for b in BINARIES {
+        let ok = Command::new(b)
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return Some(b);
+        }
+    }
+    None
+}
+
+pub struct XFreeRdpLauncher {
+    binary: &'static str,
+}
+
+impl XFreeRdpLauncher {
+    /// 探测本机 xfreerdp；找不到返回明确错误（安装提示 `apt install freerdp2-x11`）。
+    pub fn new() -> LaunchResult<Self> {
+        match find_binary() {
+            Some(b) => Ok(Self { binary: b }),
+            None => Err(LaunchError(
+                "未找到 xfreerdp（请安装 freerdp2-x11 或 freerdp3-x11）".into(),
+            )),
+        }
+    }
+
+    /// 测试/注入用：指定二进制路径，不探测。
+    pub fn with_binary(binary: &'static str) -> Self {
+        Self { binary }
+    }
+}
+
+impl RdpLauncher for XFreeRdpLauncher {
+    fn launch(&self, opt: &RdpOptions) -> LaunchResult<()> {
+        let args = build_args(opt);
+        let mut cmd = Command::new(self.binary);
+        cmd.args(&args)
+            .stdin(if opt.secret.is_empty() { Stdio::null() } else { Stdio::piped() })
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| LaunchError(format!("启动 {} 失败: {e}", self.binary)))?;
+        if !opt.secret.is_empty() {
+            if let Some(mut stdin) = child.stdin.take() {
+                // xfreerdp 的 /from:stdin 读一行
+                let _ = writeln!(stdin, "{}", opt.secret);
+                let _ = stdin.flush();
+                // stdin 随 drop 关闭 → xfreerdp 读到 EOF 后继续连接
+            }
+        }
+        // 不 wait：会话窗口由 xfreerdp 自己持有，进程退出由用户关闭窗口触发
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(secret: &str) -> RdpOptions {
+        RdpOptions {
+            host: "10.9.9.9".into(),
+            port: 3389,
+            user_name: "Administrator".into(),
+            secret: secret.into(),
+            width: Some(1280),
+            height: Some(720),
+            redirect_local_drive: false,
+            local_drive_letter: String::new(),
+            force_console: false,
+            redirect_clipboard: true,
+        }
+    }
+
+    #[test]
+    fn args_never_contain_secret() {
+        let o = opts("VerySecret!23");
+        let args = build_args(&o);
+        assert!(
+            args.iter().all(|a| !a.contains("VerySecret!23")),
+            "密码绝不能出现在命令行参数里: {args:?}"
+        );
+        assert!(args.iter().any(|a| a == "/from:stdin"));
+    }
+
+    #[test]
+    fn no_secret_means_no_stdin_flag() {
+        let args = build_args(&opts(""));
+        assert!(!args.iter().any(|a| a == "/from:stdin"));
+    }
+
+    #[test]
+    fn basic_args_and_window_size() {
+        let args = build_args(&opts("x"));
+        assert!(args.contains(&"/v:10.9.9.9:3389".to_string()));
+        assert!(args.contains(&"/u:Administrator".to_string()));
+        assert!(args.contains(&"/w:1280".to_string()));
+        assert!(args.contains(&"/h:720".to_string()));
+        assert!(args.contains(&"/clipboard".to_string()));
+        assert!(args.contains(&"/cert:ignore".to_string()));
+    }
+
+    #[test]
+    fn fullscreen_when_no_size() {
+        let mut o = opts("x");
+        o.width = None;
+        o.height = None;
+        let args = build_args(&o);
+        assert!(args.iter().any(|a| a == "/f"));
+        assert!(!args.iter().any(|a| a.starts_with("/w:")));
+    }
+
+    #[test]
+    fn windows_drive_spec_is_ignored_on_linux() {
+        let mut o = opts("x");
+        o.redirect_local_drive = true;
+        o.local_drive_letter = r"D:\;".into();
+        assert!(!build_args(&o).iter().any(|a| a.starts_with("/drive:")));
+        o.local_drive_letter = "/home/user".into();
+        assert!(build_args(&o).iter().any(|a| a == "/drive:local,/home/user"));
+    }
+
+    #[test]
+    fn console_flag_maps_to_admin() {
+        let mut o = opts("x");
+        o.force_console = true;
+        assert!(build_args(&o).iter().any(|a| a == "/admin"));
+    }
+}

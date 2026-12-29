@@ -1,0 +1,194 @@
+name: build
+
+# 枢联 Rust CI：测试 + 四产物（win-x64 / linux-x64 / linux-arm64）+ 冒烟
+# - test：windows-latest 全量 cargo test（含 DPAPI/CredWrite/.rdp 落盘/启动密码门禁/更新器验签）
+# - build：三 runner 原生编译（arm64 用 ubuntu-24.04-arm，免 qemu/cross）
+#   * win-x64：shulian-server.exe + shulian-helper.exe(requireAdministrator) + StarCodeDevUpdater.exe
+#              + shulian.exe（Tauri 2 壳，独立 workspace，需 MSVC）
+#   * linux-*：shulian-server（含 platform-linux xfreerdp）+ shulian-helper
+# - smoke：win 产物起服务 → /healthz 200 → 无令牌 401 → 带令牌 200 → 启动密码门禁 423→解锁→200
+# - 手动触发（workflow_dispatch）时把 dist/* 挂到 Release（prerelease）
+
+on:
+  push:
+    branches: [master, main, "feat/**"]
+    paths:
+      - "crates/**"
+      - "ui/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: cargo test (windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  build:
+    name: build-${{ matrix.rid }}
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            server_bin: shulian-server.exe
+            helper_bin: shulian-helper.exe
+          - rid: linux-x64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            server_bin: shulian-server
+            helper_bin: shulian-helper
+          - rid: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            server_bin: shulian-server
+            helper_bin: shulian-helper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build server + helper + updater（workspace）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target ${{ matrix.target }} -p shulian-server -p shulian-helper -p shulian-updater
+
+      - name: Build Tauri 壳（仅 win-x64，独立 workspace）
+        if: matrix.rid == 'win-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --manifest-path crates/tauri-shell/Cargo.toml
+
+      - name: 产物校验 + 架构断言
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="target/${{ matrix.target }}/release"
+          for f in "${{ matrix.server_bin }}" "${{ matrix.helper_bin }}"; do
+            if [ ! -f "$OUT/$f" ]; then echo "产物缺失: $OUT/$f"; exit 1; fi
+            ls -lh "$OUT/$f"
+          done
+          if [ "${{ matrix.rid }}" = "win-x64" ]; then
+            for f in "StarCodeDevUpdater.exe"; do
+              test -f "$OUT/$f" || { echo "产物缺失: $OUT/$f"; exit 1; }
+            done
+            test -f "crates/tauri-shell/target/release/shulian.exe" || { echo "shell 产物缺失"; exit 1; }
+            # helper 必须带 requireAdministrator manifest（提权拆分的硬前提）
+            if ! grep -aq "requireAdministrator" "$OUT/${{ matrix.helper_bin }}"; then
+              echo "helper 未嵌入 requireAdministrator manifest"; exit 1
+            fi
+            # 主程序不应带 requireAdministrator（非提权运行）
+            if grep -aq "requireAdministrator" "$OUT/${{ matrix.server_bin }}"; then
+              echo "shulian-server 不应带 requireAdministrator"; exit 1
+            fi
+          else
+            readelf -h "$OUT/${{ matrix.server_bin }}" | grep -E "Class|Machine"
+            if [ "${{ matrix.rid }}" = "linux-arm64" ]; then
+              readelf -h "$OUT/${{ matrix.server_bin }}" | grep -q "AArch64" || { echo "架构断言失败: 应为 AArch64"; exit 1; }
+            else
+              readelf -h "$OUT/${{ matrix.server_bin }}" | grep -q "X86-64" || { echo "架构断言失败: 应为 X86-64"; exit 1; }
+            fi
+            if ldd "$OUT/${{ matrix.server_bin }}" | grep -qi sqlite; then echo "不应动态链接系统 sqlite"; exit 1; fi
+          fi
+          mkdir -p dist
+          cp "$OUT/${{ matrix.server_bin }}" "dist/shulian-server-${{ matrix.rid }}"
+          cp "$OUT/${{ matrix.helper_bin }}" "dist/shulian-helper-${{ matrix.rid }}"
+          if [ "${{ matrix.rid }}" = "win-x64" ]; then
+            cp "$OUT/StarCodeDevUpdater.exe" "dist/StarCodeDevUpdater-win-x64.exe"
+            cp "crates/tauri-shell/target/release/shulian.exe" "dist/shulian-win-x64.exe"
+          fi
+          cd dist && sha256sum * > SHA256SUMS-${{ matrix.rid }}.txt && ls -lh
+
+      - name: 冒烟（win-x64：healthz / 401 / 200 / 启动密码门禁 423→解锁→200）
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $env:SHULIAN_DB = "$env:RUNNER_TEMP\smoke.db"
+          $exe = "target/${{ matrix.target }}/release/shulian-server.exe"
+          $log = "$env:RUNNER_TEMP\smoke.out"
+          $p = Start-Process -FilePath $exe -ArgumentList "--port","18999" -RedirectStandardOutput $log -PassThru -WindowStyle Hidden
+          try {
+            $ok = $false
+            for ($i=0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              try {
+                $r = Invoke-WebRequest -Uri "http://127.0.0.1:18999/healthz" -UseBasicParsing -TimeoutSec 3
+                if ($r.StatusCode -eq 200) { $ok = $true; break }
+              } catch {}
+            }
+            if (-not $ok) { Write-Error "healthz 探活失败"; Get-Content $log -ErrorAction SilentlyContinue; exit 1 }
+            function Code($method, $path, $tok, $body) {
+              $h = @{};
+              if ($tok) { $h["X-Shulian-Token"] = $tok }
+              try {
+                if ($body) {
+                  Invoke-WebRequest -Uri "http://127.0.0.1:18999$path" -Method $method -Headers $h -Body $body -ContentType "application/json" -UseBasicParsing -TimeoutSec 5 | Out-Null
+                  return 200
+                }
+                Invoke-WebRequest -Uri "http://127.0.0.1:18999$path" -Method $method -Headers $h -UseBasicParsing -TimeoutSec 5 | Out-Null
+                return 200
+              } catch { return [int]$_.Exception.Response.StatusCode }
+            }
+            if ((Code "GET" "/api/state" $null $null) -ne 401) { Write-Error "无令牌应为 401"; exit 1 }
+            $line = Get-Content $log | Select-String -Pattern '^SHULIAN_URL ' | Select-Object -First 1
+            if (-not $line) { Write-Error "未找到 SHULIAN_URL 启动行"; exit 1 }
+            $tok = ($line.Line -split '#token=')[1]
+            if ((Code "GET" "/api/state" $tok $null) -ne 200) { Write-Error "带令牌应 200"; exit 1 }
+            # 启动密码门禁：设置 → 业务接口 423 → 状态接口仍 200 → 解锁后 200
+            if ((Code "POST" "/api/launch/set" $tok '{"new_secret":"ci-gate","old_secret":"","remove":false}') -ne 200) { Write-Error "设置启动密码失败"; exit 1 }
+            if ((Code "GET" "/api/connections" $tok $null) -ne 423) { Write-Error "门禁应返回 423"; exit 1 }
+            if ((Code "GET" "/api/state" $tok $null) -ne 200) { Write-Error "state 应始终 200"; exit 1 }
+            if ((Code "POST" "/api/launch/unlock" $tok '{"secret":"ci-gate"}') -ne 200) { Write-Error "解锁失败"; exit 1 }
+            if ((Code "GET" "/api/connections" $tok $null) -ne 200) { Write-Error "解锁后应 200"; exit 1 }
+            Write-Host "smoke OK: healthz 200 / 401 / 200 / gate 423 -> unlocked 200"
+          } finally {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.rid }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: 归集产物（workflow_dispatch 时挂 Release）
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 列产物 + 汇总校验和
+        run: |
+          ls -lh dist/
+          cat dist/SHA256SUMS-*.txt > dist/SHA256SUMS.txt || true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_id }}
+          name: 枢联 Rust 构建 ${{ github.ref_name }}
+          prerelease: true
+          files: dist/*
