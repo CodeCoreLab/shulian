@@ -200,3 +200,25 @@ shulian-rs/
 - `shulian-server` 本机：`/api/local-rdp/status` 返回 `{enabled:true, port:3389, listening:true, elevated:false}`（只读不弹 UAC）
 - 启动密码：设置后业务接口 423 `{"code":"launch_locked"}`，解锁后 200
 - `shulian-helper.exe` 已嵌 `requireAdministrator`（grep 二进制命中），非提权会话无法执行（os error 740）——提权拆分生效
+
+## 12. 回归 / 冒烟 / 功能测试（2026-12-30，本机真实进程 + 无头 Chrome）
+
+| 层 | 范围 | 结果 |
+|---|---|---|
+| 回归 | `cargo test --workspace`（core 22+4+6+6 / platform-linux 7 / platform-win 9 / server 5+6 / updater 11+2） | **78/78 通过** |
+| 冒烟 | 真实 `shulian-server.exe`：启动行 / healthz 200 / 无令牌 401 / 错令牌 401 / 设置启动密码本会话放行 / 重启后 state 200 且业务 423（connections、settings、写入）/ 错密码 400 remaining=4 / 解锁 200 / 解锁后业务 200 | **16/16 通过** |
+| 功能（HTTP） | 鉴权矩阵 7 路由×2、静态资源+路径穿越+405/404、连接 CRUD / 11 项输入校验边界 / 空密码保留原密文 / 新密码重加密 / 重排 / 删幂等、.rdp 导出（键序、无密码、全局+分组覆盖、CRLF 注入清洗、空分辨率全屏）、settings 读回与非法 sort_mode、probe 全量与 ids 过滤、local-rdp 只读状态与端口校验、启动密码完整状态机（设置→改密→旧密失效→5 次锁定 60s→锁定期拒绝正确密码/改密→落库重启仍锁→到期解锁清计数→移除→重启无门禁）、40 并发新建 / 40 并发读 / 20 并发 probe | **117/117 通过** |
+| 功能（UI，无头 Chrome 159） | 首屏、新建×2、空主机拦截、文本/分组筛选、编辑回填（密码不回显）、探活扫描、设置回填+保存回读、启动密码设置 UI 态切换、本机远程桌面页与 API 一致+非法端口拦截、删除、重启后门禁弹窗→空密码/错密码（剩余次数）→正确密码解锁→列表与设置回填、无令牌提示；全程 console 0 error、非预期 4xx = 0 | **44/44 通过** |
+
+### 本轮发现并修复的真实缺陷（commit `6227318`，CI run 52592017872 全绿）
+
+- **冷启动竞态导致启动密码门禁不弹**：`app.js` 是同步脚本，Shoelace 组件为 `type=module` 延迟注册；`loadState()` 快于 `sl-dialog` 注册时 `dlg.show is not a function`，异常被 `main()` 的 catch 吞成 toast，首屏停在「加载中…」，门禁框不出现。
+- 修复：启动前 `waitComponents()`（`customElements.whenDefined("sl-dialog")` 与 3s 超时竞速）+ 所有对话框统一走 `dlgShow/dlgHide`（组件未升级时用 `open` 属性 + `display` 兜底）。
+- **故障注入证明断言有效**：阻断 `dialog.js` 注册 → 旧版必现 `初始化失败：dlg.show is not a function` 且门禁不可用；新版正常弹出门禁并解锁。
+- 测试脚本：`E:/WorkBuddy/2026-12-29-22-43-40/_e2e/`（smoke.py / functional_api.py / functional_ui.py / inject_race2.py / dbg_gate*.py），不入公开仓库。
+
+### 未覆盖（需真机人工）
+
+- UAC 弹窗实际点击、管理员下改端口（注册表 + netsh）真机验证——本机会话 elevated:false，自动化不点 UAC。
+- 主密码「设置」无 API/UI 入口（当前仅 core 有 set_master_secret / remove_master_secret，server 只暴露 unlock/lock）；本轮仅验证未配置时 unlock 返回 400。
+- Tauri 壳 shulian.exe 仅 CI 编译带过，未做桌面交互测试；Linux 版本未在真机跑（CI 编译 + readelf 断言通过）。
