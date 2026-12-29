@@ -14,6 +14,31 @@ let sortable = null;
 
 const $ = (id) => document.getElementById(id);
 
+/** 等待 Shoelace 组件注册完成（模块脚本延迟执行，app.js 是同步脚本先跑）。
+ *  不等待时冷启动会撞上 sl-dialog 未定义 → dlg.show is not a function。 */
+async function waitComponents(timeoutMs = 3000) {
+  if (customElements.get("sl-dialog")) return;
+  await Promise.race([
+    customElements.whenDefined("sl-dialog"),
+    new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+/** 对话框显示/隐藏：组件已升级用自带的 show()/hide()，未升级时退回 hidden 属性兜底。 */
+function dlgShow(sel) {
+  const dlg = $(sel);
+  if (typeof dlg.show === "function") { dlg.show(); return; }
+  dlg.setAttribute("open", "");
+  dlg.hidden = false;
+  dlg.style.display = "block";
+}
+function dlgHide(sel) {
+  const dlg = $(sel);
+  if (typeof dlg.hide === "function") { dlg.hide(); return; }
+  dlg.removeAttribute("open");
+  dlg.hidden = true;
+}
+
 async function api(method, path, body) {
   const opts = { method, headers: { "X-Shulian-Token": TOKEN } };
   if (body !== undefined) {
@@ -166,7 +191,7 @@ function openNew() {
   $("dlgEdit").label = "新建连接";
   $("fHost").value = ""; $("fPort").value = "3389"; $("fUser").value = "Administrator";
   $("fPass").value = ""; $("fGroup").value = ""; $("fRemark").value = "";
-  $("dlgEdit").show();
+  dlgShow("dlgEdit");
 }
 
 function openEdit(c) {
@@ -174,7 +199,7 @@ function openEdit(c) {
   $("dlgEdit").label = "编辑连接";
   $("fHost").value = c.host; $("fPort").value = String(c.port); $("fUser").value = c.user_name;
   $("fPass").value = ""; $("fGroup").value = c.group_name || ""; $("fRemark").value = c.remark || "";
-  $("dlgEdit").show();
+  dlgShow("dlgEdit");
 }
 
 async function saveEdit() {
@@ -190,7 +215,7 @@ async function saveEdit() {
   try {
     if (editingId == null) await api("POST", "/api/connections", dto);
     else await api("PUT", `/api/connections/${editingId}`, dto);
-    $("dlgEdit").hide();
+    dlgHide("dlgEdit");
     await loadConnections(); await loadState();
     toast("已保存");
   } catch (e) { toast("保存失败：" + e.message, 3200); }
@@ -242,7 +267,7 @@ async function unlock() {
   if (!pw) { toast("请输入主密码"); return; }
   try {
     await api("POST", "/api/session/unlock", { pw });
-    $("dlgUnlock").hide(); $("mPass").value = "";
+    dlgHide("dlgUnlock"); $("mPass").value = "";
     await loadState(); toast("已解锁");
   } catch (e) { toast("解锁失败：" + e.message, 3000); }
 }
@@ -261,7 +286,7 @@ function showGate() {
   $("launchGateHint").textContent = state.launch_locked_seconds > 0
     ? `启动密码已锁定，请 ${state.launch_locked_seconds} 秒后重试`
     : "本工具已设置启动密码，输入后才能查看连接列表。";
-  dlg.show();
+  dlgShow("dlgLaunchGate");
 }
 
 async function submitGate() {
@@ -269,7 +294,7 @@ async function submitGate() {
   if (!secret) { toast("请输入启动密码"); return; }
   try {
     await api("POST", "/api/launch/unlock", { secret });
-    $("dlgLaunchGate").hide();
+    dlgHide("dlgLaunchGate");
     $("gateSecret").value = "";
     await loadState();
     await loadSettings();
@@ -375,7 +400,7 @@ async function openGroup(group) {
       }
     }
   } catch { /* 无覆盖 */ }
-  $("dlgGroup").show();
+  dlgShow("dlgGroup");
 }
 
 async function saveGroup() {
@@ -385,7 +410,7 @@ async function saveGroup() {
   if ($("gCbEnable").checked) o.redirect_clipboard = $("gCb").checked;
   try {
     await api("PUT", `/api/groups/${encodeURIComponent(currentGroup)}`, o);
-    $("dlgGroup").hide(); toast("分组设置已保存");
+    dlgHide("dlgGroup"); toast("分组设置已保存");
   } catch (e) { toast("保存失败：" + e.message); }
 }
 
@@ -407,9 +432,9 @@ function bindEvents() {
 
   $("btnNew").addEventListener("click", openNew);
   $("btnSave").addEventListener("click", saveEdit);
-  $("btnCancel").addEventListener("click", () => $("dlgEdit").hide());
+  $("btnCancel").addEventListener("click", () => dlgHide("dlgEdit"));
   $("btnScan").addEventListener("click", scan);
-  $("btnUnlock").addEventListener("click", () => $("dlgUnlock").show());
+  $("btnUnlock").addEventListener("click", () => dlgShow("dlgUnlock"));
   $("btnGateOk").addEventListener("click", submitGate);
   $("gateSecret").addEventListener("keydown", (e) => { if (e.key === "Enter") submitGate(); });
   $("btnLaunchSave").addEventListener("click", saveLaunchSecret);
@@ -419,9 +444,9 @@ function bindEvents() {
   $("btnSrvRefresh").addEventListener("click", loadLocalRdp);
   $("btnLock").addEventListener("click", lock);
   $("btnUnlockOk").addEventListener("click", unlock);
-  $("btnUnlockCancel").addEventListener("click", () => $("dlgUnlock").hide());
+  $("btnUnlockCancel").addEventListener("click", () => dlgHide("dlgUnlock"));
   $("btnGroupSave").addEventListener("click", saveGroup);
-  $("btnGroupCancel").addEventListener("click", () => $("dlgGroup").hide());
+  $("btnGroupCancel").addEventListener("click", () => dlgHide("dlgGroup"));
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
       await api("PUT", "/api/settings", {
@@ -460,6 +485,7 @@ function bindEvents() {
 // ---------- 启动 ----------
 
 (async function main() {
+  await waitComponents();
   bindEvents();
   if (!TOKEN) {
     document.body.innerHTML = `<div style="padding:40px;font-family:sans-serif;color:#b91c1c">
