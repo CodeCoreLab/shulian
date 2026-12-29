@@ -165,3 +165,22 @@ shulian-rs/
 | 4 | Linux platform crate | machine-id 派生 L1$ 已有（AesLocalProtector）；xfreerdp 拉起未写 |
 | 5 | 启动密码（launch secret） | core 有 hash/verify + Settings 键，API/UI 未接 |
 | 6 | 本机远程桌面页 | UI 占位，helper 未接所以只显示提示 |
+
+## 11. 全量完成（2026-12-30）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| 启动密码门禁 | 完成 | core `service_launch.rs`（5 次失败锁定、累计递增、落库持久）+ server `/api/launch/*` 与 423 门禁 + UI 门禁框；`launch_tests` 6 + `launch_http_tests` 6 全绿；门禁在重启新会话下拦截业务接口由 `gate_blocks_business_routes_in_new_session` 固定 |
+| 本机 RDP 管理（提权） | 完成 | core `server_ops.rs`：事务式改端口（先放行新端口→改注册表→删旧规则，失败回滚，8 单测）；platform-win `server_admin.rs`（注册表/netsh/GetTcpTable2/is_elevated，4 单测）；`crates/helper` 独立提权进程（requireAdministrator manifest 已验证嵌入，白名单 5 op）；`helper_client.rs` 以 runas 拉起、UAC 取消报 1223 明确错误；server `/api/local-rdp/*` + UI「本机远程桌面」页 |
+| Linux 平台层 | 完成（交叉编译校验在 CI） | `crates/platform-linux`：xfreerdp 参数构造（`/from:stdin` 传密、参数面零密码、`/drive:` 仅绝对路径）7 单测；machine-id L1$；server 在非 Windows 编译时自动接 xfreerdp 拉起 |
+| 更新器 Rust 化 | 完成 | `crates/updater`：Ed25519 验签（载荷 `tool_id\nversion\nasset\nsha256\nsize\n`）+ 清单校验 + 流式 SHA-256 下载（超长即断、失败删档）+ `--apply` 静默安装（`/S /D=` 最后一项无引号）；11 单测 + 2 本地 HTTP 端到端（验签通过/篡改被拒/哈希不符删档） |
+| Tauri 壳 | 完成（本机 GNU 可编，CI MSVC 出包） | `crates/tauri-shell`（独立 workspace，exclude）：单实例/托盘/关窗隐藏/内嵌 server 随机端口+token；本机 `cargo build` 过（debug 264MB，未 strip） |
+| CI | 已升级 | `.github/workflows/build.yml`：test → 三平台 build（server+helper+updater；win 另编 shell）→ manifest 断言（helper 有 requireAdministrator / server 无）→ 冒烟（healthz 200 / 401 / 200 / 门禁 423→解锁 200）→ 产物 |
+| 全量测试 | 78 用例全绿 | `cargo test --workspace`：22+4+6+6+7+9+5+6+11+2 = 78（helper bin `test=false`，其协议测试在 core） |
+
+### 实测事实（本机）
+
+- 现版 `data.db`（D1$ 旧密文）Rust 直接解开（早前 `examples/d1check` 已验）
+- `shulian-server` 本机：`/api/local-rdp/status` 返回 `{enabled:true, port:3389, listening:true, elevated:false}`（只读不弹 UAC）
+- 启动密码：设置后业务接口 423 `{"code":"launch_locked"}`，解锁后 200
+- `shulian-helper.exe` 已嵌 `requireAdministrator`（grep 二进制命中），非提权会话无法执行（os error 740）——提权拆分生效
