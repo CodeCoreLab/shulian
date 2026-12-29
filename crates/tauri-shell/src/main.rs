@@ -8,6 +8,9 @@
 //!   * topmost（窗口置顶）
 //!   * auto_start（开机自启：HKCU Run 键，`--silent` 拉起即进托盘）
 //!   * `--silent` 参数：启动后直接隐藏到托盘（自启静默路径）
+//!   * esc_to_tray：页面初始化脚本监听 Esc 并通过 IPC 调 `hide_main_window` 隐藏窗口
+//!     （页面源是 http://127.0.0.1:<port>，非 Tauri 本地源 → 需 capability 声明 remote url +
+//!      该命令的允许权限，见 crates/tauri-shell/capabilities/default.json）
 //! - 启动时读库里的 options.* 并应用；设置页保存后由 `/api/settings` 回写，
 //!   壳在下次启动生效（与原版「改一项即持久化」的最终态一致；无需 IPC 通道）
 
@@ -22,6 +25,9 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(test)]
+mod acl_tests;
+
 #[derive(Clone, Serialize)]
 struct ServerInfo {
     url: String,
@@ -34,8 +40,7 @@ struct ServerInfo {
 struct ShellOptions {
     close_to_tray: bool,
     minimize_to_tray: bool,
-    /// 仅落库（Tauri 2 无窗口级 ESC 钩子；见文档未覆盖项）
-    #[allow(dead_code)]
+    /// Esc 隐藏到托盘（由页面初始化脚本转发到 hide_main_window 命令）
     esc_to_tray: bool,
     topmost: bool,
     #[allow(dead_code)]
@@ -139,6 +144,35 @@ fn start_local_server(db_path: std::path::PathBuf) -> Result<ServerInfo, String>
     })
 }
 
+/// 注入到页面的 Esc 监听：仅在壳里（非普通浏览器）且登录页在前台时发隐藏请求。
+/// 备注：页面同时监听 Esc 关闭对话框——这里只在「没有打开的 sl-dialog 且焦点不在输入控件」
+/// 时才算托盘隐藏，避免和弹窗 Esc 关闭冲突。
+const ESC_INIT_SCRIPT: &str = r#"(() => {
+  if (window.__SHULIAN_SHELL__) return;
+  window.__SHULIAN_SHELL__ = true;
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    const dlg = document.querySelector('sl-dialog[open]');
+    if (dlg) return;
+    try { window.__TAURI_INTERNALS__.invoke('hide_main_window'); } catch (_) {}
+  });
+})();"#;
+
+/// 页面（ESC 监听）请求隐藏主窗口 → 隐藏到托盘。
+/// 只在 esc_to_tray 开启时生效（否则忽略，不报错）。
+#[tauri::command]
+fn hide_main_window<R: tauri::Runtime>(app: AppHandle<R>) {
+    let enabled = load_shell_options(&db_path()).esc_to_tray;
+    if !enabled {
+        return;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+}
+
 /// 打开（或创建）主窗口。已存在则显示并聚焦。
 fn show_main_window(app: &AppHandle, info: &ServerInfo, opts: &ShellOptions) {
     if let Some(w) = app.get_webview_window("main") {
@@ -160,6 +194,7 @@ fn show_main_window(app: &AppHandle, info: &ServerInfo, opts: &ShellOptions) {
         .inner_size(1200.0, 820.0)
         .min_inner_size(900.0, 600.0)
         .center()
+        .initialization_script(ESC_INIT_SCRIPT)
         .build();
     if let Ok(w) = built {
         if opts.topmost {
@@ -295,10 +330,11 @@ fn main() {
                     let _ = window.hide();
                 }
             }
-            // 键盘 FIXME: Tauri 2 无全局 ESC 事件；ESC 隐藏由页面 CSS/JS 不接管，
-            // 这里保持选项落库（esc_to_tray），壳层不实现（见文档 §13 未覆盖项）。
+            // ESC 隐藏：页面初始化脚本监听 Esc → IPC `hide_main_window`（见 ESC_INIT_SCRIPT）；
+            // 这里无需处理键盘事件。
             _ => {}
         })
+        .invoke_handler(tauri::generate_handler![hide_main_window])
         .run(tauri::generate_context!());
 
     if let Err(e) = result {

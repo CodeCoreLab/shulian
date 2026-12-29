@@ -102,3 +102,54 @@ fn import_rejects_non_sqlite_file() {
     let _ = std::fs::remove_file(&dst);
     let _ = std::fs::remove_file(&bad);
 }
+
+
+#[test]
+fn replace_from_backup_swaps_live_db_and_keeps_usable() {
+    // 打开中的库（有连接）→ replace_from_backup 换入另一份备份 → 句柄继续可用且读到新数据
+    let live = temp_path("replace-live");
+    let src = temp_path("replace-src");
+    let snapshot = temp_path("replace-snap");
+
+    {
+        let db = Database::open(&src).unwrap();
+        let mut it = ConnectionItem { host: "new-host.example".into(), ..Default::default() };
+        db.insert(&mut it).unwrap();
+        shulian_core::db::backup_export(&src, &snapshot).unwrap();
+    }
+
+    let mut db = Database::open(&live).unwrap();
+    let mut old = ConnectionItem { host: "old-host.example".into(), ..Default::default() };
+    db.insert(&mut old).unwrap();
+    assert_eq!(db.load_all().unwrap()[0].host, "old-host.example");
+
+    db.replace_from_backup(&snapshot).unwrap();
+    let after = db.load_all().unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].host, "new-host.example", "替换后应读到备份内容");
+    // 句柄仍可用（可继续写）
+    let mut again = ConnectionItem { host: "post.example".into(), ..Default::default() };
+    db.insert(&mut again).unwrap();
+    assert_eq!(db.load_all().unwrap().len(), 2);
+    drop(db);
+    let _ = std::fs::remove_file(&live);
+    let _ = std::fs::remove_file(&src);
+    let _ = std::fs::remove_file(&snapshot);
+}
+
+#[test]
+fn replace_from_backup_rejects_bad_file_without_touching_live() {
+    let live = temp_path("replace-bad-live");
+    let bad = temp_path("replace-bad-src");
+    std::fs::write(&bad, b"not a sqlite file").unwrap();
+
+    let mut db = Database::open(&live).unwrap();
+    let mut it = ConnectionItem { host: "keep-me.example".into(), ..Default::default() };
+    db.insert(&mut it).unwrap();
+
+    assert!(db.replace_from_backup(&bad).is_err());
+    assert_eq!(db.load_all().unwrap()[0].host, "keep-me.example", "坏文件不能动原库");
+    drop(db);
+    let _ = std::fs::remove_file(&live);
+    let _ = std::fs::remove_file(&bad);
+}

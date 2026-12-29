@@ -207,6 +207,14 @@
           <label>Web 帐户登录</label>
           <div class="row-inline"><sl-switch id="advUseWebAuth"></sl-switch><span class="meta">使用 Web 帐户登录远程计算机（enablecredsspsupport:0）</span></div>
         </div>
+        <div class="card-head" style="margin-top:16px">
+          <h3 style="margin:0 0 4px;font-size:14px">数据备份</h3>
+          <span class="push"></span>
+          <sl-button size="small" id="btnBackupExport">导出备份</sl-button>
+          <sl-button size="small" id="btnBackupImport">导入备份</sl-button>
+          <input type="file" id="backupFile" accept=".db,application/vnd.sqlite3,application/octet-stream" hidden>
+        </div>
+        <p class="hint" style="margin:6px 0 0">整库快照（连接 + 设置 + 主密码/启动密码状态）。导入会<b>覆盖</b>当前全部数据：导入前自动留一份 <code>data.db.bak</code>；导入后主密码需重新解锁，新库带启动密码则立即重新上锁。</p>
       </div>
 
       <div class="card" style="margin-top:14px">
@@ -265,15 +273,13 @@
           <label>权限</label>
           <div style="display:flex;align-items:center;gap:10px">
             <sl-tag size="small" id="srvElevTag">—</sl-tag>
-            <span class="meta">修改开关/端口时由独立提权 helper 执行（会弹一次 UAC）</span>
+            <span class="meta" id="srvElevHint">—</span>
           </div>
         </div>
         <div class="form-actions">
           <sl-button size="small" id="btnSrvRefresh">刷新状态</sl-button>
         </div>
-        <p class="hint" id="srvHint" style="margin-top:10px">
-          只读状态不需要管理员权限；改端口按「先放行新端口 → 再改注册表 → 最后删旧规则」执行，任一步失败自动回滚。
-        </p>
+        <p class="hint" id="srvHint" style="margin-top:10px">—</p>
       </div>
     </section>
   </main>

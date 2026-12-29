@@ -408,3 +408,128 @@ async fn new_routes_require_token() {
     }
     let _ = std::fs::remove_file(&p);
 }
+
+
+#[tokio::test]
+async fn backup_export_and_import_roundtrip_via_http() {
+    let p = tmp_db("backup-http");
+    let launcher = Arc::new(RecordingLauncher::new());
+
+    // 准备：库 A（2 条连接 + 设置 1600*900），导出备份字节
+    let app_a = app_with(&p, launcher.clone());
+    let _ = req(&app_a, "POST", "/api/connections", Some(r#"{"host":"a.local","port":3389,"secret":"pw-a"}"#)).await;
+    let _ = req(&app_a, "POST", "/api/connections", Some(r#"{"host":"b.local","port":3390,"secret":"pw-b"}"#)).await;
+    let _ = req(&app_a, "PUT", "/api/settings", Some(r#"{"resolution":"1600*900","sort_mode":"recent"}"#)).await;
+    let (code, backup_bytes) = req_bytes(&app_a, "GET", "/api/backup/export", "tok", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(backup_bytes.len() > 1024, "导出应是完整 SQLite 文件");
+    assert_eq!(&backup_bytes[..16], b"SQLite format 3\0");
+
+    // 库 B（独立文件）：只有 1 条连接，且设置不同
+    let p2 = tmp_db("backup-http2");
+    let app_b = app_with(&p2, launcher.clone());
+    let _ = req(&app_b, "POST", "/api/connections", Some(r#"{"host":"only.local","port":3389,"secret":"pw-x"}"#)).await;
+    let _ = req(&app_b, "PUT", "/api/settings", Some(r#"{"resolution":"1024*768"}"#)).await;
+    let list: Vec<serde_json::Value> = json_of(&app_b, "GET", "/api/connections", None).await.as_array().unwrap().clone();
+    assert_eq!(list.len(), 1);
+
+    // 导入备份到库 B → 变成 A 的内容
+    let (code, body) = post_raw(&app_b, "/api/backup/import", "tok", backup_bytes.clone()).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["count"], 2);
+    let list: Vec<serde_json::Value> = json_of(&app_b, "GET", "/api/connections", None).await.as_array().unwrap().clone();
+    assert_eq!(list.iter().map(|c| c["host"].as_str().unwrap()).collect::<Vec<_>>(), ["a.local", "b.local"]);
+    // 设置也跟着换（1600*900 + recent）
+    let st = json_of(&app_b, "GET", "/api/settings", None).await;
+    assert_eq!(st["defaults"]["resolution"], "1600*900");
+    assert_eq!(st["defaults"]["sort_mode"], "recent");
+    // 导入后的密文可解密（连接成功 = 明文可用）
+    let (code, _) = req(&app_b, "POST", "/api/connections/1/connect", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(launcher.calls.lock().unwrap().last().unwrap().secret, "pw-a");
+
+    // 非法文件：原库不动
+    let (code, body) = post_raw(&app_b, "/api/backup/import", "tok", b"this is not sqlite".to_vec()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    let list: Vec<serde_json::Value> = json_of(&app_b, "GET", "/api/connections", None).await.as_array().unwrap().clone();
+    assert_eq!(list.len(), 2, "非法导入后原库必须保持 2 条");
+    // 空体：400
+    let (code, _) = post_raw(&app_b, "/api/backup/import", "tok", Vec::new()).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+
+    // 无令牌：401（导出与导入都要鉴权）
+    let (code, _) = req_bytes(&app_b, "GET", "/api/backup/export", "bad", None).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    let (code, _) = post_raw(&app_b, "/api/backup/import", "bad", backup_bytes.clone()).await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+
+    let _ = std::fs::remove_file(&p);
+    let _ = std::fs::remove_file(&p2);
+}
+
+#[tokio::test]
+async fn backup_import_resets_master_and_launch_gate() {
+    // 目标库无主密码；导入一个「有启动密码 + 有主密码」的库 → 门禁重新关上、主密码需重新解锁
+    let p_src = tmp_db("backup-src-master");
+    let launcher = Arc::new(RecordingLauncher::new());
+    let app_src = app_with(&p_src, launcher.clone());
+    let _ = req(&app_src, "POST", "/api/connections", Some(r#"{"host":"m.local","port":3389,"secret":"pw-m"}"#)).await;
+    let (code, body) = req(&app_src, "POST", "/api/master/set", Some(r#"{"new_pw":"M@ster-1","old_pw":""}"#)).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (code, body) = req(&app_src, "POST", "/api/launch/set", Some(r#"{"new_secret":"S3ttings-Pw1","old_secret":"","remove":false}"#)).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (code, backup) = req_bytes(&app_src, "GET", "/api/backup/export", "tok", None).await;
+    assert_eq!(code, StatusCode::OK);
+
+    let p_dst = tmp_db("backup-dst-master");
+    let app_dst = app_with(&p_dst, launcher.clone());
+    let (code, body) = post_raw(&app_dst, "/api/backup/import", "tok", backup).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["master_configured"], true);
+    assert_eq!(v["launch_configured"], true);
+    assert_eq!(v["launch_unlocked"], false, "导入带启动密码的库后门禁必须重新关上");
+    // 导入响应之后的本会话业务接口应 423（门禁重关）
+    let (code, _) = req(&app_dst, "GET", "/api/connections", None).await;
+    assert_eq!(code, StatusCode::LOCKED);
+    // 启动密码解锁后可读
+    let (code, _) = req(&app_dst, "POST", "/api/launch/unlock", Some(r#"{"secret":"S3ttings-Pw1"}"#)).await;
+    assert_eq!(code, StatusCode::OK);
+    let list: Vec<serde_json::Value> = json_of(&app_dst, "GET", "/api/connections", None).await.as_array().unwrap().clone();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["secret_prefix"], "M1$");
+    // 导入后主密码解锁态被清空：未解锁时 /api/state 显示 unlocked=false
+    assert_eq!(json_of(&app_dst, "GET", "/api/state", None).await["unlocked"], false);
+    // 用主密码解锁 → 能解密并连接
+    let (code, body) = req(&app_dst, "POST", "/api/session/unlock", Some(r#"{"pw":"M@ster-1"}"#)).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (code, _) = req(&app_dst, "POST", "/api/connections/1/connect", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(launcher.calls.lock().unwrap().last().unwrap().secret, "pw-m");
+
+    let _ = std::fs::remove_file(&p_src);
+    let _ = std::fs::remove_file(&p_dst);
+}
+
+/// 发原始字节请求体（非 JSON），返回 (状态码, 响应字节)。
+async fn req_bytes(app: &Router, method: &str, uri: &str, token: &str, body: Option<Vec<u8>>) -> (StatusCode, Vec<u8>) {
+    let mut b = Request::builder().method(method).uri(uri).header("x-shulian-token", token);
+    if body.is_some() {
+        b = b.header("content-type", "application/octet-stream");
+    }
+    let resp = app
+        .clone()
+        .oneshot(b.body(body.map(Body::from).unwrap_or_else(Body::empty)).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, bytes.to_vec())
+}
+
+async fn post_raw(app: &Router, uri: &str, token: &str, body: Vec<u8>) -> (StatusCode, String) {
+    let (code, bytes) = req_bytes(app, "POST", uri, token, Some(body)).await;
+    (code, String::from_utf8_lossy(&bytes).to_string())
+}

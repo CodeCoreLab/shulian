@@ -20,3 +20,6 @@ shulian-server = { path = "../server" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 axum = "0.8"
 shulian-core = { path = "../core" }
+
+[dev-dependencies]
+tauri = { version = "2", features = ["tray-icon", "test"] }

@@ -8,7 +8,8 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -762,6 +763,7 @@ async fn local_rdp_status(State(st): State<Shared>, h: HeaderMap) -> Response {
             "port": s.port,
             "listening": s.listening,
             "elevated": s.elevated,
+            "platform": if cfg!(windows) { "windows" } else { "linux" },
         }))
         .into_response(),
         Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
@@ -811,6 +813,101 @@ async fn local_rdp_port(
         Ok(Ok(())) => Json(json!({"ok": true})).into_response(),
         Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+// ---- 备份导出 / 导入（原版 BackupService：整库 .db 文件）----
+
+/// 导出：`VACUUM INTO` 生成一致快照 → 回传二进制。
+/// 先落临时文件（VACUUM INTO 需要路径），读完即删；SQLite 的 WAL 由 VACUUM 自己合并。
+async fn backup_export(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let db_path = {
+        let repo = st.repo.lock().unwrap();
+        repo.db.path().to_path_buf()
+    };
+    let stamp = {
+        // 文件名时间戳（UTC 简化为 Unix 秒，避免引入 chrono）
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        secs
+    };
+    let tmp = std::env::temp_dir().join(format!("shulian-export-{}-{stamp}.db", std::process::id()));
+    if let Err(e) = shulian_core::db::backup_export(&db_path, &tmp) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("导出失败: {e}"));
+    }
+    match std::fs::read(&tmp) {
+        Ok(bytes) => {
+            let _ = std::fs::remove_file(&tmp);
+            let fname = format!("shulian-backup-{stamp}.db");
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/vnd.sqlite3".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{fname}\""),
+                    ),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            err(StatusCode::INTERNAL_SERVER_ERROR, format!("导出读取失败: {e}"))
+        }
+    }
+}
+
+/// 导入上限：备份是整库文件，桌面单机库一般 <1MB；给 32MB 足够且防内存打爆。
+const BACKUP_IMPORT_MAX: usize = 32 * 1024 * 1024;
+
+/// 导入：整库覆盖。请求体 = 备份文件的原始字节（Content-Type 任意）。
+/// - 需要过门禁（guard）：启动密码锁着不能导入（否则绕过锁屏换库）
+/// - 导入成功后会话级解锁态清零：主密码要重新解锁；新库有启动密码则门禁重新关上
+/// - 失败（非 SQLite/表缺失/损坏）→ 原库不动，返回 400
+async fn backup_import(
+    State(st): State<Shared>,
+    h: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    if body.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "导入文件为空");
+    }
+    if body.len() > BACKUP_IMPORT_MAX {
+        return err(StatusCode::BAD_REQUEST, "导入文件过大（上限 32MB）");
+    }
+    let tmp = std::env::temp_dir().join(format!("shulian-import-{}.db", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, &body) {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写临时文件失败: {e}"));
+    }
+    let mut repo = st.repo.lock().unwrap();
+    let res = repo.import_backup(&tmp);
+    let _ = std::fs::remove_file(&tmp);
+    drop(repo);
+    drop(body);
+    match res {
+        Ok(n) => {
+            let repo = st.repo.lock().unwrap();
+            Json(json!({
+                "ok": true,
+                "count": n,
+                "master_configured": repo.is_master_configured(),
+                "launch_configured": repo.launch_secret_configured(),
+                "launch_unlocked": repo.launch_gate_open(),
+                "message": format!("已导入 {n} 条连接"),
+            }))
+            .into_response()
+        }
+        Err(e) => err(StatusCode::BAD_REQUEST, format!("导入失败（原数据未改动）: {e}")),
     }
 }
 
@@ -884,6 +981,11 @@ pub fn router(state: Shared) -> Router {
         .route("/api/master/set", post(master_set))
         .route("/api/probe", post(probe))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/backup/export", get(backup_export))
+        .route(
+            "/api/backup/import",
+            post(backup_import).layer(DefaultBodyLimit::max(BACKUP_IMPORT_MAX)),
+        )
         .route("/api/groups/{name}", get(get_group).put(put_group))
         .route("/assets/{*path}", get(asset))
         .with_state(state)

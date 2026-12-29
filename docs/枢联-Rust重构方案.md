@@ -220,5 +220,40 @@ shulian-rs/
 ### 未覆盖（需真机人工）
 
 - UAC 弹窗实际点击、管理员下改端口（注册表 + netsh）真机验证——本机会话 elevated:false，自动化不点 UAC。
-- 主密码「设置」无 API/UI 入口（当前仅 core 有 set_master_secret / remove_master_secret，server 只暴露 unlock/lock）；本轮仅验证未配置时 unlock 返回 400。
+- 主密码「设置」无 API/UI 入口（当前仅 core 有 set_master_secret / remove_master_secret，server 只暴露 unlock 与 lock 两个接口）；本轮仅验证未配置时 unlock 返回 400。
 - Tauri 壳 shulian.exe 仅 CI 编译带过，未做桌面交互测试；Linux 版本未在真机跑（CI 编译 + readelf 断言通过）。
+
+
+## 13. 第二轮补齐与真机验证（2026-12-30 上午）
+
+### 13.1 补齐项（对照原版 xmtool v2.1.4 审计后遗留）
+
+- **备份导出 / 导入**：`GET /api/backup/export`（`VACUUM INTO` 一致快照，附件下载）与 `POST /api/backup/import`（整库覆盖，32MB 上限）。
+  `Database::replace_from_backup`：先复制 staging 校验（SQLite 魔数 + Connections/Settings 表 + `PRAGMA quick_check`）→ 关连接 → 清 `-wal/-shm` → 备份 `.db.bak` → 原子 rename → 重开跑迁移；任一步失败用 `.bak` 回滚。
+  `Repo::import_backup` 导入后清空会话级主密码密钥并重置启动密码门禁态。UI 设置页「高级」页签新增数据备份卡（导出触发下载 / 导入选文件 + 确认框）。
+- **esc_to_tray 真正生效**：Tauri 壳页面初始化脚本监听 Esc（排除输入控件与已打开的 `sl-dialog`）→ IPC `hide_main_window`；因页面源是 `http://127.0.0.1:<port>`（remote origin），新增 `crates/tauri-shell/capabilities/default.json` 声明 remote urls 与 `allow-hide-main-window`，`build.rs` 用 `AppManifest::commands(["hide_main_window"])` 生成应用级权限；**只放行这一个命令**。
+- **Linux 本机远程桌面**：`local-rdp/status` 增加 `platform` 字段；UI 按平台切换文案（Windows=注册表/UAC/helper，Linux=xrdp.ini/systemd/ufw），改端口/启停后轮询等监听收敛（8s），不再误报「未监听」。
+- 原版剩余项「导出 .rdp 的另存为对话框」：浏览器下载已可用，无原生另存框（Web 边界，不做）。
+
+### 13.2 测试结果（本机 + 测试机）
+
+| 层 | 结果 |
+|---|---|
+| `cargo test --workspace` | **97/97**（core 新增 2 个 `replace_from_backup` 测试；server 的 `feature_tests` 8 项含备份 HTTP 往返与门禁重关） |
+| `crates/tauri-shell` | **3/3** ACL 测试（loopback remote 放行 / 外域拒绝 / 未登记命令拒绝）；**故障注入**：删掉 capability 的 `remote.urls` 后 loopback 用例必红，恢复即绿 |
+| 本机冒烟 | **16/16** |
+| 本机 API 功能 | **120/120**（新增 `platform` 字段断言） |
+| 本机 UI 端到端 | **60/60** + 新增备份流程 **12/12**（导出→删一条→导入恢复 2 条→`.db.bak` 落盘→密文可解→带启动密码的库导入后门禁重弹） |
+| 测试机 10.129.145.20（真 xrdp 0.9.24 + systemd + ufw） | 接口层 **18/18**：status 反映真状态、改端口 3390（xrdp.ini 改、systemctl restart、真监听 3390、ufw 放行新端口删旧规则）、改回 3389、停/起服务、端口 0 → 400 且不动配置；UI 层 **7/7**（经 SSH 隧道无头 Chrome 页面改端口/开关，系统侧状态与页面一致，console 0 error） |
+
+### 13.3 真机暴露并修掉的缺陷
+
+1. **Linux 页文案错**：页面写「会弹一次 UAC」「改注册表」→ 改为按 `platform` 字段分平台文案。
+2. **改端口后页面短暂显示「端口 3390 未监听」**：xrdp/systemd 重启有 1~2s 延迟，页面立刻刷新拿到旧监听态 → 增加 `waitLocalRdp` 轮询收敛，失败时不再覆盖错误 toast。
+3. **测试脚本坑**：Windows `cmd` 下 `^` 转义把 `grep -m1 ^port=` 变 `port=`，命中注释行 → 改拉回本地解析；ufw 断言把「基线无 3389 规则」当期望，实际算法是「放行目标端口」，改断「无 3390 残留且 3389 已放行」。
+
+### 13.4 仍未覆盖
+
+- NSIS 安装包 / `update-config.json` / `.sig` 发布签名链（未接）。
+- Tauri 壳真机交互（关闭到托盘、最小化到托盘、置顶、Esc 隐藏、`--silent` 自启）——本机无 MSVC 且 GUI 不能从会话直启；仅 ACL 层与编译验证。
+- Windows 版 UAC 真机点击（上一轮已用 runas 静默提权验证过 helper 调用与回滚）。

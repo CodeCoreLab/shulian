@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-remote",
+  "description": "枢联主窗口（页面源 http://127.0.0.1:<port>）使用：只放行内置命令 hide_main_window（Esc 隐藏到托盘），不给任何插件命令。",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": ["allow-hide-main-window"]
+}

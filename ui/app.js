@@ -70,6 +70,11 @@ function toast(msg, ms = 2200) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => { t.style.display = "none"; }, ms);
 }
+/** 错误提示：与普通 toast 相同，但记下标记，后续逻辑可避开覆盖成功提示。 */
+function toastErr(msg, ms = 3200) {
+  toast(msg, ms);
+  toast._err = true;
+}
 
 function relTime(unixSec) {
   if (!unixSec) return "从未";
@@ -388,8 +393,49 @@ async function exportRdp(id) {
     a.href = URL.createObjectURL(blob);
     a.download = `${(c && c.host) || "connection"}.rdp`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   } catch (e) { toast("导出失败：" + e.message); }
+}
+
+async function exportBackup() {
+  try {
+    const res = await fetch("/api/backup/export", { headers: { "X-Shulian-Token": TOKEN } });
+    if (res.status === 423) { showGate(); throw new Error("launch_locked"); }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `shulian-backup-${Date.now()}.db`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast("备份已导出");
+  } catch (e) { toast("导出失败：" + (e.message === "launch_locked" ? "请先解锁启动密码" : e.message), 3600); }
+}
+
+async function importBackup(file) {
+  if (!file) return;
+  if (!confirm("导入将覆盖当前全部连接与设置（自动留 data.db.bak）。继续？")) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await fetch("/api/backup/import", {
+      method: "POST",
+      headers: { "X-Shulian-Token": TOKEN, "Content-Type": "application/octet-stream" },
+      body: buf,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (res.status === 423) { showGate(); toast("请先解锁启动密码再导入", 3200); return; }
+    if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+    toast(data.message || "已导入", 3200);
+    // 导入后会话态全变：重新取 state 决定是否弹门禁；再刷新列表/设置
+    await loadState();
+    renderLaunchSection();
+    renderMasterSection();
+    if (!state.launch_unlocked) { showGate(); return; }
+    await loadSettings();
+    await loadConnections();
+  } catch (e) { toast("导入失败：" + e.message, 4200); }
 }
 
 async function scan() {
@@ -500,6 +546,14 @@ async function loadLocalRdp() {
     $("srvElevTag").textContent = s.elevated ? "管理员" : "普通权限";
     if (s.elevated) $("srvElevTag").setAttribute("variant", "success");
     else $("srvElevTag").setAttribute("variant", "neutral");
+    // 平台相关文案：Windows（注册表/UAC/helper）vs Linux（xrdp.ini/systemd/ufw）
+    const isWin = s.platform !== "linux";
+    $("srvElevHint").textContent = isWin
+      ? "修改开关/端口时由独立提权 helper 执行（会弹一次 UAC）"
+      : "修改开关/端口需 root 权限（xrdp 服务由 systemd 管理）";
+    $("srvHint").textContent = isWin
+      ? "只读状态不需要管理员权限；改端口按「先放行新端口 → 再改注册表 → 最后删旧规则」执行，任一步失败自动回滚。"
+      : "只读状态不需要 root；改端口按「ufw 先放行新端口 → 改 /etc/xrdp/xrdp.ini → 重启 xrdp 服务 → 删旧端口规则」执行，任一步失败自动回滚。";
   } catch (e) {
     if (e.message !== "launch_locked") $("srvHint").textContent = "读取失败：" + e.message;
   }
@@ -512,19 +566,37 @@ async function setLocalRdpEnabled(enabled) {
   } catch (e) {
     if (e.message !== "launch_locked") toast("操作失败：" + e.message, 3600);
   }
+  // 启停服务后等状态收敛（最多 ~8s）
+  await waitLocalRdp(Number($("srvPort").value), enabled);
+}
+
+async function waitLocalRdp(port, wantListening, timeoutMs = 8000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    await loadLocalRdp();
+    const cur = Number($("srvPort").value);
+    const listening = $("srvListen").textContent.includes("正在监听");
+    if (cur === port && listening === wantListening) return true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
   await loadLocalRdp();
+  return false;
 }
 
 async function setLocalRdpPort() {
   const port = Number($("srvPort").value);
   if (!port || port < 1 || port > 65535) { toast("端口范围必须在 1 到 65535 之间"); return; }
+  let failed = false;
   try {
     await api("POST", "/api/local-rdp/port", { port });
     toast(`端口已改为 ${port}`);
   } catch (e) {
-    if (e.message !== "launch_locked") toast("改端口失败：" + e.message, 4000);
+    failed = true;
+    if (e.message !== "launch_locked") toastErr("改端口失败：" + e.message, 4000);
   }
-  await loadLocalRdp();
+  // xrdp restart / 服务切换有 1~2s 延迟：等到监听状态与端口一致再落定
+  const ok = await waitLocalRdp(port, true);
+  if (!ok && !failed) toastErr(`端口已写入，但 ${port} 尚未监听（服务可能还在重启）`, 3200);
 }
 
 // ---------- 事件绑定 ----------
@@ -591,6 +663,13 @@ function bindEvents() {
   $("btnMasterSave").addEventListener("click", saveMaster);
   $("btnMasterRemove").addEventListener("click", removeMaster);
   $("btnBatchConnect").addEventListener("click", batchConnect);
+  $("btnBackupExport").addEventListener("click", exportBackup);
+  $("btnBackupImport").addEventListener("click", () => $("backupFile").click());
+  $("backupFile").addEventListener("change", async (ev) => {
+    const f = ev.target.files && ev.target.files[0];
+    await importBackup(f);
+    ev.target.value = ""; // 允许重复选同一个文件
+  });
   $("rows").addEventListener("change", (ev) => {
     if (ev.target.classList.contains("row-pick")) {
       const tr = ev.target.closest("tr[data-id]");

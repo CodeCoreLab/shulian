@@ -291,6 +291,19 @@ impl Repo {
         }
     }
 
+    /// 导入备份：整库替换后丢弃会话级的解锁态。
+    /// - 主密码解锁态清空（导入的库可能换了主密码/无主密码）；
+    /// - 启动密码门禁态重置为「按新库判定」（新库配置了启动密码 → 需要重新解锁）。
+    ///
+    /// 返回值是导入后的连接条数，供调用方回显。
+    pub fn import_backup(&mut self, source: &std::path::Path) -> Result<usize> {
+        self.db.replace_from_backup(source)?;
+        self.master_key = None;
+        self.launch_unlocked = !self.launch_secret_configured();
+        let n = self.db.load_all()?.len();
+        Ok(n)
+    }
+
     /// 回写「最近连接时间」（连接成功发起后调用）。
     pub fn touch_last_connected(&self, id: i64, now_unix: i64) -> Result<()> {
         self.db.update_last_connected_at(id, now_unix)?;

@@ -91,6 +91,96 @@ impl Database {
         &self.path
     }
 
+    /// 关闭底层连接（导入替换文件前必须先关：Windows 上打开的句柄会阻止 rename）。
+    fn close_conn(&mut self) -> Result<()> {
+        let placeholder = Connection::open_in_memory()?;
+        let old = std::mem::replace(&mut self.conn, placeholder);
+        old.close().map_err(|(_, e)| DbError::Sqlite(e))?;
+        Ok(())
+    }
+
+    /// 重新打开当前路径（导入替换后调用），并重跑初始化与迁移。
+    fn reopen(&mut self) -> Result<()> {
+        let conn = Connection::open(&self.path)?;
+        self.conn = conn;
+        self.init()?;
+        Ok(())
+    }
+
+    /// 用备份文件替换当前库（导入）：
+    /// 1. 先复制到临时文件做完整校验（SQLite 文件头 + Connections/Settings 表 + quick_check），失败不动原库；
+    /// 2. 关闭现有连接（避免 WAL/句柄阻止替换），清残留 -wal/-shm；
+    /// 3. 备份现库到 `.db.bak` 后原子 rename 替换；
+    /// 4. 重新打开并跑迁移；任一步失败 → 用 .bak 恢复并重开，返回错误。
+    ///
+    /// 不变量：返回 Err 时库仍是导入前的内容（尽力回滚），不会半开。
+    pub fn replace_from_backup(&mut self, source: &Path) -> Result<()> {
+        // 阶段一：拷贝到 staging 并校验（此时尚未动现有连接）
+        if !source.exists() {
+            return Err(DbError::Invalid("导入的数据库文件不存在".into()));
+        }
+        let staging = self.path.with_extension("db.import-check");
+        let precheck = (|| -> Result<()> {
+            std::fs::copy(source, &staging)?;
+            let bytes = std::fs::read(&staging)?;
+            const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+            if bytes.len() < 16 || &bytes[..16] != SQLITE_MAGIC {
+                return Err(DbError::Invalid("不是有效的 SQLite 数据库文件".into()));
+            }
+            let probe = Connection::open(&staging)?;
+            for t in ["Connections", "Settings"] {
+                let n: i64 = probe.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1;",
+                    params![t],
+                    |r| r.get(0),
+                )?;
+                if n == 0 {
+                    return Err(DbError::Invalid(format!("数据库缺少表 {t}")));
+                }
+            }
+            let ok: String = probe.query_row("PRAGMA quick_check;", [], |r| r.get(0))?;
+            if ok != "ok" {
+                return Err(DbError::Invalid(format!("数据库完整性检查失败: {ok}")));
+            }
+            Ok(())
+        })();
+        if let Err(e) = precheck {
+            let _ = std::fs::remove_file(&staging);
+            return Err(e);
+        }
+
+        // 阶段二：关连接 → 备份现库 → 原子替换
+        let bak = self.path.with_extension("db.bak");
+        self.close_conn()?;
+        let _ = std::fs::remove_file(self.path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(self.path.with_extension("db-shm"));
+        let swapped = (|| -> Result<()> {
+            if self.path.exists() {
+                std::fs::copy(&self.path, &bak)?;
+            }
+            std::fs::rename(&staging, &self.path)?;
+            Ok(())
+        })();
+        if let Err(e) = swapped {
+            let _ = std::fs::remove_file(&staging);
+            if bak.exists() {
+                let _ = std::fs::copy(&bak, &self.path);
+            }
+            let _ = self.reopen();
+            return Err(e);
+        }
+
+        // 阶段三：重开 + 迁移；失败用 .bak 回滚
+        if let Err(e) = self.reopen() {
+            if bak.exists() {
+                let _ = std::fs::copy(&bak, &self.path);
+                let _ = self.reopen();
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn init(&self) -> Result<()> {
         // WAL + busy_timeout：后台轮询 / 批量探活 / 编辑保存 / 导入导出会并发读写同一文件。
         self.conn.execute_batch(
