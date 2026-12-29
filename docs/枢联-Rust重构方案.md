@@ -166,7 +166,20 @@ shulian-rs/
 | 5 | 启动密码（launch secret） | core 有 hash/verify + Settings 键，API/UI 未接 |
 | 6 | 本机远程桌面页 | UI 占位，helper 未接所以只显示提示 |
 
-## 11. 全量完成（2026-12-30）
+## 11. 全量完成（2026-12-30）· CI 已绿
+
+**GitHub Actions run 52583587367：4 个 job 全 success**（test + build-win-x64 / linux-x64 / linux-arm64）
+
+| 产物（CI 实测） | 大小 |
+|---|---|
+| `shulian-server-win-x64.exe` | 5.0 MB |
+| `shulian-helper-win-x64.exe`（已断言 `requireAdministrator`；server 断言「无」） | 2.0 MB |
+| `StarCodeDevUpdater-win-x64.exe` | 2.6 MB |
+| `shulian-win-x64.exe`（Tauri 2 壳，windows-latest 编出） | 14 MB |
+| `shulian-server-linux-x64` / `-linux-arm64` | 6.4 MB（ELF64 X86-64 / AArch64 断言过；不动态链 sqlite） |
+| `shulian-helper-linux-x64` / `-linux-arm64` | 676 KB |
+
+冒烟（win-x64，双会话）：`smoke OK: healthz 200 / 401 / 200 / 重启门禁 423 -> 解锁 200`
 
 | 项 | 状态 | 证据 |
 |---|---|---|
@@ -177,6 +190,9 @@ shulian-rs/
 | Tauri 壳 | 完成（本机 GNU 可编，CI MSVC 出包） | `crates/tauri-shell`（独立 workspace，exclude）：单实例/托盘/关窗隐藏/内嵌 server 随机端口+token；本机 `cargo build` 过（debug 264MB，未 strip） |
 | CI | 已升级 | `.github/workflows/build.yml`：test → 三平台 build（server+helper+updater；win 另编 shell）→ manifest 断言（helper 有 requireAdministrator / server 无）→ 冒烟（healthz 200 / 401 / 200 / 门禁 423→解锁 200）→ 产物 |
 | 全量测试 | 78 用例全绿 | `cargo test --workspace`：22+4+6+6+7+9+5+6+11+2 = 78（helper bin `test=false`，其协议测试在 core） |
+
+> CI 首轮 build-win-x64 失败：冒烟在「设置启动密码」后同一会话里断言 423，而语义是设置后本会话放行（与现版一致）→ 改为重启服务（新会话）后再验 423→解锁 200，代码未改。第二轮全绿。
+
 
 ### 实测事实（本机）
 
