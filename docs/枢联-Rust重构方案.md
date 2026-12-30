@@ -298,5 +298,5 @@ shulian-rs/
 - `cargo test --workspace`：**116 passed / 0 failed**；`cargo clippy --workspace --all-targets -D warnings` 0 警告；`crates/tauri-shell` 测试 5/5。
 - 本机真实进程：冒烟、API 功能、UI 端到端（含备份往返、真实凭据管理器修复）、`ui_extra_test.py` 全部通过。
 - Linux 跳板机 `139.199.174.201`：原生 release 编译 + core/platform-linux 单测 + hardening + 新二进制冒烟/API + UI 分段（14+5）通过；测试机 `10.129.145.20`：真 xrdp 改端口/启停/回滚回归通过。
-- CI：run `52664199075`、`52661747218` 全绿；`f2f4138` 推送后 CI 正在执行（3 个 job 待复核）。
+- CI：run `52664199075`、`52661747218`、`52670522237`、`52672706054` 四个 job（test + 3 平台 build）全绿。
 
