@@ -257,3 +257,46 @@ shulian-rs/
 - NSIS 安装包 / `update-config.json` / `.sig` 发布签名链（未接）。
 - Tauri 壳真机交互（关闭到托盘、最小化到托盘、置顶、Esc 隐藏、`--silent` 自启）——本机无 MSVC 且 GUI 不能从会话直启；仅 ACL 层与编译验证。
 - Windows 版 UAC 真机点击（上一轮已用 runas 静默提权验证过 helper 调用与回滚）。
+
+## 14. 第三/四轮全链路审计加固（2026-12-30）
+
+### 14.1 服务端与核心
+
+- **锁态细分**：`ApiError` 统一 JSON（`error`/`status`/`code`）——`NotFound`→404；`CryptoError::Locked`→409 `code:"master_locked"`；启动门禁 423 `launch_locked`、锁定期 423 `locked` 互不混淆；DB 错误 500 用通用文案，不回显 SQL/路径；`lock_repo` 处理 Mutex 中毒不 panic。
+- **主密码策略**：`Repo::ensure_encrypt_allowed`——已设主密码但未解锁时禁止写入非空新密码（防混入 `D1$`/`L1$` 造成换机不可解）；允许空密码改元数据。`/api/master/set` 全流程（设置/改密/移除需原密码）。
+- **门禁**：`/api/session/lock` 调 `repo.lock_all()`；门禁未解锁时 `/api/state.count = 0`。
+- **设置校验**：`normalize_resolution`（空串→`1920*1080`，保留 `全屏` 与 `1920x1080` 原分隔符，宽高 200–16384）、`AuthLevel` 0–2、盘符白名单、`advanced` PATCH 合并（兼容 camel/snake→PascalCase）、`save` 12 键单事务；`load` 对脏值 clamp。
+- **分组**：`GET /api/groups`；`GET/PUT /api/groups/{name}`；空组名/超长/非法分辨率校验；`set_group_override` 落盘 PascalCase 并大小写无关去重。
+- **备份**：导出一致快照走当前连接 `VACUUM INTO`、唯一临时名、`no-store`；导入 `replace_from_backup` 在关连接前生成 `.db.bak`，staging 只读校验（16 字节头/表/`quick_check`），失败回滚；`repair_credential` 按 `cleared` 如实返回。
+- **HTTP 安全**：`nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`；`.rdp` 导出带 `Content-Disposition` 安全文件名；`local-rdp/port` 统一 i64 校验与中文 400。
+- **CLI/进程**：非法参数 exit 2、`--help`；Ctrl+C/SIGTERM 优雅关闭；`--open` 打开含 `#token=` 的完整 URL。
+- **本机远程桌面写操作串行化**：`AppState.local_admin_lock` 互斥，避免并发改端口/启停交错。
+
+### 14.2 平台层
+
+- **Linux xrdp**：`parse_ini_port`/`write_ini_port` 只读写 `[Globals]`、跳注释、去重 `port=`、保留权限原子替换；`ufw` 放行新端口/删旧规则；改端口失败回滚 ini+ufw+重启并 5s 内确认监听；`set_enabled` 校验 root 与 `xrdp.ini`，启停后轮询 `is-active`/端口收敛（8s）。
+- **xfreerdp**：映射 `/bpp`、`/multimon`；独立线程 `child.wait()` 回收防 zombie。
+- **本机密钥**：Linux 缺 machine-id 时生成并持久化 0600 随机 ID（`~/.config/shulian/local-key-id`），替换固定弱占位串。
+- **Windows**：仅密码与用户名均非空才写/删系统凭据；helper 客户端 128-bit 随机临时名 + `create_new`、超时才 `TerminateProcess`、清理临时文件。
+
+### 14.3 前端与 Tauri 壳
+
+- UI 重写交互：跨筛选 `selectedIds` 与全选/半选态；`tryEnter/exitEnter` 防重入（门禁/主密码/保存/解锁/本机服务）；`master_locked` 弹主密码框而非启动门禁；门禁 423 分流 + 倒计时；分辨率预设与输入框双向同步；`.rdp` 下载 UTF-16LE(BOM)；双击行连接。
+- Tauri 壳：`on_settings_changed` 实时应用置顶/托盘/自启；`close_to_tray=false` 关窗退出；Esc 脚本排除输入控件与已打开对话框，捕获 Promise 拒绝。
+
+### 14.4 更新器加固（`crates/updater/src/net.rs`）
+
+- `validate_url` 改用标准 URI 解析：拒控制字符/空格/反斜杠/userinfo；https 必须有 host；http 仅精确 `127.0.0.1`/`localhost`/`::1`。
+- 关闭 ureq 自动跳转，`follow_checked` 手动逐跳（≤6），每条 `Location` 重新校验并规范化（`../`/`./`/`?query`/`#fragment`/协议相对/绝对路径；其他 scheme 拒绝；禁 HTTPS→HTTP 降级）。
+
+### 14.5 测试清理
+
+- `cleanup_test_files` + `TestApp` Drop 夹具：先释放 Router/AppState 再删测试库，Windows 不再残留 `shulian-*.db` 等临时文件。
+
+### 14.6 验证
+
+- `cargo test --workspace`：**116 passed / 0 failed**；`cargo clippy --workspace --all-targets -D warnings` 0 警告；`crates/tauri-shell` 测试 5/5。
+- 本机真实进程：冒烟、API 功能、UI 端到端（含备份往返、真实凭据管理器修复）、`ui_extra_test.py` 全部通过。
+- Linux 跳板机 `139.199.174.201`：原生 release 编译 + core/platform-linux 单测 + hardening + 新二进制冒烟/API + UI 分段（14+5）通过；测试机 `10.129.145.20`：真 xrdp 改端口/启停/回滚回归通过。
+- CI：run `52664199075`、`52661747218` 全绿；`f2f4138` 推送后 CI 正在执行（3 个 job 待复核）。
+
