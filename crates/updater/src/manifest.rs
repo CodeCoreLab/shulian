@@ -184,7 +184,7 @@ mod tests {
     fn cfg_with(pk_b64: &str, version: &str) -> ToolConfig {
         ToolConfig {
             tool_id: "shulian".into(),
-            tool_name: "枢联".into(),
+            tool_name: "Tolink".into(),
             version: version.into(),
             repository: "CodeCoreLab/xmtool".into(),
             asset_prefix: "shulian".into(),

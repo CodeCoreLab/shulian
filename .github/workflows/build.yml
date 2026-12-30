@@ -1,6 +1,6 @@
 name: build
 
-# 枢联 Rust CI：测试 + 四产物（win-x64 / linux-x64 / linux-arm64）+ 冒烟
+# Tolink（Rust 版）CI：测试 + 四产物（win-x64 / linux-x64 / linux-arm64）+ 冒烟
 # - test：windows-latest 全量 cargo test（含 DPAPI/CredWrite/.rdp 落盘/启动密码门禁/更新器验签）
 # - build：三 runner 原生编译（arm64 用 ubuntu-24.04-arm，免 qemu/cross）
 #   * win-x64：shulian-server.exe + shulian-helper.exe(requireAdministrator) + StarCodeDevUpdater.exe
@@ -239,8 +239,8 @@ jobs:
             --output-dir dist/release \
             --payload-dir dist/runtime \
             --repository "CodeCoreLab/shulian" \
-            --tool-id "shulian" \
-            --asset-prefix "shulian" \
+            --tool-id "tolink" \
+            --asset-prefix "tolink" \
             --release-tag "$REL_TAG" \
             "${EXTRA[@]}"
           # 清单校验：文件名/哈希/大小对齐
@@ -307,7 +307,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tags.outputs.tag }}
-          name: 枢联 Rust ${{ steps.tags.outputs.tag }}
+          name: Tolink (Rust) ${{ steps.tags.outputs.tag }}
           prerelease: ${{ !(github.event_name == 'workflow_dispatch' && inputs.sign_release) }}
           files: |
             dist/setup/*.exe

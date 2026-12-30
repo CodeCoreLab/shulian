@@ -1,4 +1,4 @@
-/* 枢联 UI 主题：把现版 Colors.xaml 的设计令牌 1:1 映射成 CSS 变量，
+/* Tolink UI 主题：把现版 Colors.xaml 的设计令牌 1:1 映射成 CSS 变量，
    并覆盖 Shoelace 主题色（--sl-color-primary-*），保持蓝白外观不变。 */
 
 :root {
@@ -35,7 +35,7 @@
   --sl-radius-md: 8px;
   --sl-radius-lg: 12px;
 
-  /* ← 覆盖 Shoelace 主色阶，让组件跟随枢联蓝 */
+  /* ← 覆盖 Shoelace 主色阶，让组件跟随品牌蓝 */
   --sl-color-primary-50: #e8f0fe;
   --sl-color-primary-100: #d6e4fd;
   --sl-color-primary-200: #b3ccfb;

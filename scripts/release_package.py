@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""枢联 Rust 版发布打包脚本（替代 .NET launcher 打包链，无 .NET 依赖）。
+"""Tolink（Rust 版）发布打包脚本（替代 .NET launcher 打包链，无 .NET 依赖）。
 
 产出（--output-dir 下）：
-  <asset_prefix>-<version>-setup.exe   NSIS 安装包（含 payload + StarCodeDevUpdater.exe + update-config.json）
+  <asset_prefix>-<version>-setup.exe   NSIS 安装包（Rust 版）（含 payload + StarCodeDevUpdater.exe + update-config.json）
   <asset_prefix>-<version>-win-x64.zip 便携压缩包（解压即用，内含全部 4 个 exe + WebView2Loader.dll + 配置）
   update.json                          更新清单（schema=1）
   update.json.sig                      Ed25519 签名（未提供 --private-key 时不生成，表示 dry-run 产物）
@@ -148,10 +148,10 @@ def main() -> None:
         help="从 cargo target/release 目录组装 payload（自动带上 WebView2Loader.dll / icon.ico）",
     )
     p.add_argument("--makensis", default=None, help="makensis.exe 路径")
-    p.add_argument("--tool-id", default="shulian")
-    p.add_argument("--tool-name", default="枢联")
-    p.add_argument("--repository", default="CodeCoreLab/xmtool")
-    p.add_argument("--asset-prefix", default="xmdesktop")
+    p.add_argument("--tool-id", default="tolink")
+    p.add_argument("--tool-name", default="Tolink")
+    p.add_argument("--repository", default="CodeCoreLab/shulian")
+    p.add_argument("--asset-prefix", default="tolink")
     p.add_argument("--executable", default="shulian.exe")
     p.add_argument("--arg", dest="args_list", action="append", default=[], help="传给主程序的单个参数，可多次指定（支持以 - 开头）")
     p.add_argument("--processes", nargs="*", default=None)
@@ -182,7 +182,7 @@ def main() -> None:
     if bool(args.payload_dir) == bool(args.payload_from_build):
         raise SystemExit("--payload-dir 与 --payload-from-build 必须二选一")
 
-    payload = Path(tempfile.mkdtemp(prefix="shulian-payload-", dir=str(out_dir)))
+    payload = Path(tempfile.mkdtemp(prefix="tolink-payload-", dir=str(out_dir)))
     try:
         if args.payload_from_build:
             build_dir = args.payload_from_build.resolve()

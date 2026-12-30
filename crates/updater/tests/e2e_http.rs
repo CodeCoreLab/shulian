@@ -68,7 +68,7 @@ fn serve_redirects(routes: Vec<(String, Vec<u8>)>, redirects: Vec<(String, Strin
 fn cfg(pk_b64: &str) -> ToolConfig {
     ToolConfig {
         tool_id: "shulian".into(),
-        tool_name: "枢联".into(),
+        tool_name: "Tolink".into(),
         version: "1.0.0".into(),
         repository: "CodeCoreLab/xmtool".into(),
         asset_prefix: "shulian".into(),
@@ -318,7 +318,7 @@ fn close_app_only_terminates_processes_inside_install_dir() {
 
     let cfg = ToolConfig {
         tool_id: "shulian".into(),
-        tool_name: "枢联".into(),
+        tool_name: "Tolink".into(),
         version: "1.0.0".into(),
         repository: "CodeCoreLab/shulian".into(),
         asset_prefix: "shulian".into(),

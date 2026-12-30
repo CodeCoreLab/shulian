@@ -964,6 +964,111 @@ async fn local_rdp_port(
     }
 }
 
+// ---- 检查更新（Rust 版：调用同目录 StarCodeDevUpdater.exe --check，只验签不安装）----
+
+/// 同目录更新器文件名（与安装包/便携包约定一致）。
+const UPDATER_EXE: &str = if cfg!(windows) { "StarCodeDevUpdater.exe" } else { "StarCodeDevUpdater" };
+
+/// `--check` 子进程的硬超时：更新器内部 HTTP 超时为清单/签名各 30s，这里给 75s 兜底，
+/// 防止网络栈卡住时无限等待（期间持有 local_admin_lock，会阻塞本机远程桌面写操作）。
+const UPDATE_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+
+/// 同目录更新器路径（便携目录可能不带更新器 → None）。
+fn updater_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(UPDATER_EXE)))
+        .filter(|p| p.is_file())
+}
+
+/// 运行 `StarCodeDevUpdater.exe --check`，解析其 stdout 中的 `SHULIAN_UPDATE_CHECK {json}` 行。
+/// 超时后杀死子进程并返回错误；更新器缺失时返回明确提示而不是报内部错误。
+fn run_update_check() -> Result<serde_json::Value, String> {
+    let exe = updater_path()
+        .ok_or_else(|| "未找到更新器（StarCodeDevUpdater），当前目录可能不是完整安装包".to_string())?;
+    let mut child = std::process::Command::new(&exe)
+        .arg("--check")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动更新器失败: {e}"))?;
+    let deadline = std::time::Instant::now() + UPDATE_CHECK_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("检查更新超时（网络不通或更新服务器无响应）".into());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(150)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待更新器失败: {e}"));
+            }
+        }
+    }
+    let mut text = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        use std::io::Read;
+        let _ = out.read_to_string(&mut text);
+    }
+    let line = text
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("SHULIAN_UPDATE_CHECK "))
+        .ok_or_else(|| "更新器未返回检查结果（可能网络不通或清单不可达）".to_string())?;
+    let json_part = line.trim_start_matches("SHULIAN_UPDATE_CHECK ").trim();
+    serde_json::from_str(json_part).map_err(|e| format!("解析更新结果失败: {e}"))
+}
+
+/// 立即更新：拉起同目录更新器 `--once`（发现新版本即下载、校验、关闭业务进程、静默安装并重启）。
+/// 更新器独立运行，本接口只负责启动它并立即返回；安装阶段会关闭当前进程。
+async fn update_apply(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let exe = match updater_path() {
+        Some(e) => e,
+        None => return err(StatusCode::BAD_GATEWAY, "未找到更新器（StarCodeDevUpdater），当前目录可能不是完整安装包"),
+    };
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--once").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不弹黑框
+    }
+    match cmd.spawn() {
+        Ok(_) => Json(json!({"ok": true, "message": "已开始更新，程序将自动重新启动"})).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("启动更新器失败: {e}")),
+    }
+}
+
+/// 检查更新：返回 `{ok, update_available, version?, size?, asset?, error?}`。
+/// 只读操作：不下载安装包、不关闭进程、不安装。
+async fn update_check(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let _permit = st.local_admin_lock.lock().await;
+    match tokio::task::spawn_blocking(run_update_check).await {
+        Ok(Ok(v)) => {
+            // 更新器自身的错误（ok=false）也按 200 返回，由前端按 error 字段提示
+            let status = if v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false) {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (status, Json(v)).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 // ---- 备份导出 / 导入（原版 BackupService：整库 .db 文件）----
 
 /// 导出：`VACUUM INTO` 生成一致快照 → 回传二进制。
@@ -1169,6 +1274,8 @@ pub fn router(state: Shared) -> Router {
         .route("/api/master/set", post(master_set))
         .route("/api/probe", post(probe))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/apply", post(update_apply))
         .route("/api/backup/export", get(backup_export))
         .route(
             "/api/backup/import",

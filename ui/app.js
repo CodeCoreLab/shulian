@@ -1,4 +1,4 @@
-/* 枢联前端：原生 JS + Shoelace Web Components（无构建链）。
+/* Tolink 前端：原生 JS + Shoelace Web Components（无构建链）。
    令牌从 URL fragment `#token=<hex>` 取（不进服务端访问日志），所有 /api 请求带 X-Shulian-Token。 */
 
 const TOKEN = (() => {
@@ -752,6 +752,82 @@ async function removeLaunchSecret() {
   } catch (e) { reportError("移除失败", e); }
 }
 
+
+// ---- 软件更新（Rust 版：/api/update/check 只检查不安装；「立即更新」交给更新器安装并重启）----
+let pendingUpdateVersion = null;
+
+function renderUpdateSection() {
+  $("updCurrent").textContent = `当前版本 v${state.version || "—"}`;
+}
+
+async function checkUpdate() {
+  if (!tryEnter(null, "updateCheck")) return;
+  const btn = $("btnUpdateCheck");
+  btn.loading = true;
+  $("updHint").textContent = "正在检查新版本…";
+  $("updHint").className = "hint";
+  try {
+    let r;
+    try {
+      r = await api("POST", "/api/update/check", {});
+    } catch (e) {
+      // 更新器返回 ok=false 时 HTTP 502，错误体里带 error 字段
+      if (e.data && e.data.error) { r = e.data; } else { throw e; }
+    }
+    if (!r.ok) {
+      $("updHint").textContent = `检查失败：${r.error || "未知原因"}（可稍后重试，或到发布页手动下载）`;
+      $("updHint").className = "hint warn";
+      return;
+    }
+    if (r.update_available) {
+      pendingUpdateVersion = r.version;
+      const mb = r.size ? `（约 ${(r.size / 1024 / 1024).toFixed(1)} MB）` : "";
+      $("updHint").textContent = `发现新版本 v${r.version}${mb}。点击「立即更新」后将自动下载、校验并安装，程序会短暂关闭后自动重新打开。`;
+      $("updHint").className = "hint ok";
+      $("btnUpdateApply").hidden = false;
+      toast(`发现新版本 v${r.version}`, 3000);
+    } else {
+      pendingUpdateVersion = null;
+      $("btnUpdateApply").hidden = true;
+      $("updHint").textContent = `已是最新版本（v${r.version || state.version || ""}）。`;
+      $("updHint").className = "hint";
+      toast("已是最新版本");
+    }
+  } catch (e) {
+    $("updHint").textContent = `检查失败：${(e && e.message) || e}`;
+    $("updHint").className = "hint warn";
+    reportError("检查更新失败", e);
+  } finally {
+    btn.loading = false;
+    exitEnter("updateCheck");
+  }
+}
+
+async function applyUpdate() {
+  if (!pendingUpdateVersion) return;
+  // 防重入：连点会拉起多个 --once 更新器，并发关进程/装包
+  if (!tryEnter(null, "updateApply")) return;
+  const btn = $("btnUpdateApply");
+  try {
+    if (!confirm(`将更新到 v${pendingUpdateVersion}：程序会关闭并自动重新打开，未保存的编辑将丢失。继续？`)) return;
+    btn.loading = true;
+    // 让服务端拉起同目录更新器的 --once（有新版本即下载、安装、重启），随后本页面会随进程重启而断开
+    await api("POST", "/api/update/apply", {});
+    $("updHint").textContent = "正在下载并安装更新，程序即将重新启动…";
+    $("updHint").className = "hint ok";
+    btn.disabled = true;
+  } catch (e) {
+    // 服务端已给出中文原因（如「未找到更新器」）时直接展示，不退化成 HTTP 状态码
+    const reason = (e && e.data && e.data.error) || (e && e.message) || String(e);
+    $("updHint").textContent = `启动更新失败：${reason}`;
+    $("updHint").className = "hint warn";
+    toastErr(`启动更新失败：${reason}`, 3600);
+  } finally {
+    btn.loading = false;
+    exitEnter("updateApply");
+  }
+}
+
 // ---------- 本机远程桌面服务 ----------
 async function loadLocalRdp() {
   try {
@@ -911,7 +987,7 @@ function bindEvents() {
       $("btnScan").hidden = page !== "connections";
       $("btnBatchConnect").hidden = page !== "connections";
       if (page === "settings") {
-        loadSettings().then(() => { renderLaunchSection(); renderMasterSection(); }).catch((e) => reportError("读取设置失败", e));
+        loadSettings().then(() => { renderLaunchSection(); renderMasterSection(); renderUpdateSection(); }).catch((e) => reportError("读取设置失败", e));
       }
       if (page === "server") loadLocalRdp();
     });
@@ -940,6 +1016,8 @@ function bindEvents() {
   $("btnMasterRemove").addEventListener("click", removeMaster);
   $("btnBatchConnect").addEventListener("click", batchConnect);
   $("btnBackupExport").addEventListener("click", exportBackup);
+  $("btnUpdateCheck").addEventListener("click", checkUpdate);
+  $("btnUpdateApply").addEventListener("click", applyUpdate);
   $("btnBackupImport").addEventListener("click", () => $("backupFile").click());
   $("backupFile").addEventListener("change", async (ev) => {
     const f = ev.target.files && ev.target.files[0];

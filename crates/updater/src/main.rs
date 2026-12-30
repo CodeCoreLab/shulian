@@ -2,7 +2,8 @@
 //!
 //! 用法：
 //!   StarCodeDevUpdater.exe                常驻循环：每 update_seconds 检查一次；发现新版本 → 下载验签 → 静默安装 → 重启
-//!   StarCodeDevUpdater.exe --check        只检查/下载/校验一次，不安装（CI / 诊断）
+//!   StarCodeDevUpdater.exe --check        只拉清单并验签，不下载不安装；stdout 打一行
+//!                                         `SHULIAN_UPDATE_CHECK {json}` 供 UI「检查更新」解析
 //!   StarCodeDevUpdater.exe --apply <installer> <targetDir> <parentPid>
 //!                                         安装阶段（独立进程）：等父退出 → 关闭业务进程 → /S /D= 静默安装 → 拉起更新器
 //!   StarCodeDevUpdater.exe --apply-now <installer> <targetDir>
@@ -72,6 +73,19 @@ fn acquire_single_instance(_tool_id: &str) -> Option<InstanceGuard> {
     Some(InstanceGuard {})
 }
 
+fn json_error(msg: &str) -> String {
+    serde_json::json!({ "ok": false, "update_available": false, "error": msg }).to_string()
+}
+
+/// 把结果行写到 stdout。release 版是 windows 子系统（可能没有有效 stdout 句柄），
+/// `println!` 写失败会 panic，这里改为忽略写入错误——调用方（服务端）始终用管道捕获。
+fn emit_check_result(json: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(format!("SHULIAN_UPDATE_CHECK {json}\n").as_bytes());
+    let _ = out.flush();
+}
+
 fn attach_parent_console_if_cli(args: &[String]) {
     #[cfg(windows)]
     {
@@ -119,8 +133,9 @@ fn run(args: &[String], dir: &Path) -> i32 {
     };
     let log = Log::init(&cfg.tool_id);
     let once = args.iter().any(|a| a == "--check" || a == "--once");
-    // 单实例（非 --check）：第二个实例直接退出，防重复轮询/重复拉起业务进程
-    let _instance_guard = if once {
+    // 单实例（非 --check）：第二个实例直接退出，防重复轮询/重复拉起业务进程。
+    // --once 同样受互斥约束：UI 连点会拉起多个 --once，可能并发关进程/装包。
+    let _instance_guard = if args.iter().any(|a| a == "--check") {
         None
     } else {
         match acquire_single_instance(&cfg.tool_id) {
@@ -148,14 +163,25 @@ fn run(args: &[String], dir: &Path) -> i32 {
     }
 
     let mut triggered_install = false;
+    let check_only = args.iter().any(|a| a == "--check");
     loop {
-        let check_only = args.iter().any(|a| a == "--check");
         match check_once(&cfg, &log, !check_only) {
             Ok(true) => {
                 triggered_install = true;
             }
             Ok(false) => {}
-            Err(e) => log.write(&format!("检查或下载更新失败：{e}")),
+            Err(e) => {
+                log.write(&format!("检查或下载更新失败：{e}"));
+                if check_only {
+                    // 供 UI「检查更新」解析：一行 JSON 到 stdout（AttachConsole 已接回终端/管道）
+                    emit_check_result(&json_error(&e.to_string()));
+                    return 2;
+                }
+            }
+        }
+        if check_only {
+            // 已由 check_once 输出 SHULIAN_UPDATE_CHECK 结果行；检查模式到此结束
+            return 0;
         }
         if once {
             // --once 触发安装后同样要关业务进程再退出；--check 纯诊断直接退出
@@ -187,15 +213,27 @@ fn check_once(cfg: &ToolConfig, log: &Log, allow_install: bool) -> Result<bool, 
         Some(m) => m,
         None => {
             log.write("当前无可用新版本。");
+            if !allow_install {
+                emit_check_result(
+                    &serde_json::json!({ "ok": true, "update_available": false, "version": cfg.version }).to_string(),
+                );
+            }
             return Ok(false);
         }
     };
-    log.write(&format!("发现新版本 v{}，开始静默下载。", manifest.version));
     if !allow_install {
-        // --check：只下载并验签（验证更新链路可用），不拉起安装阶段、不关业务进程
-        log.write("已下载并通过签名与哈希验证（--check 模式不安装）。");
+        // --check：只拉清单并验签，不下载安装包、不安装、不关业务进程；输出机器可读结果
+        log.write(&format!("发现新版本 v{}（仅检查，不安装）。", manifest.version));
+        emit_check_result(
+            &serde_json::json!({
+                "ok": true, "update_available": true,
+                "version": manifest.version, "size": manifest.size, "asset": manifest.asset,
+            })
+            .to_string(),
+        );
         return Ok(false);
     }
+    log.write(&format!("发现新版本 v{}，开始静默下载。", manifest.version));
     let tmp_dir = std::env::temp_dir().join(format!("shulian-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;

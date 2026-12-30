@@ -2,7 +2,7 @@
 name = "shulian-helper"
 version = "0.1.0"
 edition = "2021"
-description = "枢联提权 helper：仅执行白名单 op（rdp_status / set_rdp_enabled / set_rdp_port / listen_port / elevation）"
+description = "Tolink 提权 helper：仅执行白名单 op（rdp_status / set_rdp_enabled / set_rdp_port / listen_port / elevation）"
 
 [[bin]]
 name = "shulian-helper"

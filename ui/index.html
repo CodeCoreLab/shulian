@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>枢联</title>
+  <title>Tolink</title>
   <link rel="stylesheet" href="assets/vendor/shoelace/light.css">
   <link rel="stylesheet" href="assets/app.css">
   <script data-shoelace="/assets/vendor/shoelace" type="module" src="assets/vendor/shoelace/components/button/button.js"></script>
@@ -32,8 +32,8 @@
 <div class="app">
   <aside class="side">
     <div class="brand">
-      <div class="brand-mark">枢</div>
-      <div class="brand-name">枢联</div>
+      <div class="brand-mark">T</div>
+      <div class="brand-name">Tolink</div>
       <div class="brand-ver" id="ver">v-</div>
     </div>
     <button class="nav-item" data-page="connections" aria-current="page">连接管理</button>
@@ -219,6 +219,17 @@
           <input type="file" id="backupFile" accept=".db,application/vnd.sqlite3,application/octet-stream" hidden>
         </div>
         <p class="hint" style="margin:6px 0 0">整库快照（连接 + 设置 + 主密码/启动密码状态）。导入会<b>覆盖</b>当前全部数据：导入前自动留一份 <code>data.db.bak</code>；导入后主密码需重新解锁，新库带启动密码则立即重新上锁。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3 class="pane-title" style="margin:0">软件更新</h3>
+          <span class="push"></span>
+          <span class="meta" id="updCurrent">当前版本 —</span>
+          <sl-button size="small" id="btnUpdateCheck">检查更新</sl-button>
+          <sl-button size="small" variant="primary" id="btnUpdateApply" hidden>立即更新</sl-button>
+        </div>
+        <p class="hint" id="updHint" style="margin:10px 0 0">Tolink（Rust 版）会定期在后台检查新版本；也可以在此手动检查。更新包经过签名校验，验证通过后才会安装。</p>
       </div>
 
       <div class="card" style="margin-top:14px">

@@ -190,7 +190,7 @@ mod tests {
     fn cfg() -> ToolConfig {
         ToolConfig {
             tool_id: "shulian".into(),
-            tool_name: "枢联".into(),
+            tool_name: "Tolink".into(),
             version: "1.0.0".into(),
             repository: "CodeCoreLab/shulian".into(),
             asset_prefix: "shulian".into(),
@@ -214,18 +214,18 @@ mod tests {
         assert!(!process_name_matches(&c, "other.exe"));
         assert!(!process_name_matches(&c, ""));
         let mut c2 = c.clone();
-        c2.executable = "枢联.exe".into();
-        assert!(process_name_matches(&c2, "枢联.exe"));
+        c2.executable = "Tolink.exe".into();
+        assert!(process_name_matches(&c2, "Tolink.exe"));
     }
 
     #[test]
     fn path_under_dir_rejects_prefix_tricks_and_other_dirs() {
-        let dir = Path::new(r"C:\Apps\ShuLian");
-        assert!(path_under_dir(dir, r"C:\Apps\ShuLian\shulian.exe"));
-        assert!(path_under_dir(dir, r"c:\apps\shulian\sub\shulian.exe"));
-        assert!(path_under_dir(dir, r"C:/Apps/ShuLian/shulian.exe"));
-        assert!(!path_under_dir(dir, r"C:\Apps\ShuLian2\shulian.exe"));
-        assert!(!path_under_dir(dir, r"D:\Apps\ShuLian\shulian.exe"));
+        let dir = Path::new(r"C:\Apps\Tolink");
+        assert!(path_under_dir(dir, r"C:\Apps\Tolink\shulian.exe"));
+        assert!(path_under_dir(dir, r"c:\apps\tolink\sub\shulian.exe"));
+        assert!(path_under_dir(dir, r"C:/Apps/Tolink/shulian.exe"));
+        assert!(!path_under_dir(dir, r"C:\Apps\Tolink2\shulian.exe"));
+        assert!(!path_under_dir(dir, r"D:\Apps\Tolink\shulian.exe"));
     }
 
     #[test]

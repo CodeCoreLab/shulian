@@ -90,14 +90,14 @@ mod tests {
 
     #[test]
     fn nsis_args_slash_d_last_without_quotes() {
-        let a = installer_args(r"C:\Program Files\ShuLian");
-        assert_eq!(a, vec!["/S".to_string(), r"/D=C:\Program Files\ShuLian".to_string()]);
+        let a = installer_args(r"C:\Program Files\Tolink");
+        assert_eq!(a, vec!["/S".to_string(), r"/D=C:\Program Files\Tolink".to_string()]);
         assert!(!a.last().unwrap().contains('"'));
     }
 
     #[test]
     fn install_dir_validation_rejects_quotes_and_newlines() {
-        assert!(validate_install_dir(r"C:\Apps\ShuLian").is_ok());
+        assert!(validate_install_dir(r"C:\Apps\Tolink").is_ok());
         assert!(validate_install_dir("C:\\Apps\\\"Bad").is_err());
         assert!(validate_install_dir("C:\\Apps\nEvil").is_err());
         assert!(validate_install_dir("").is_err());

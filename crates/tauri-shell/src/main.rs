@@ -1,4 +1,4 @@
-//! 枢联 Windows 桌面外壳（Tauri 2）：
+//! Tolink Windows 桌面外壳（Tauri 2）：
 //! - 单实例：二次启动聚焦已有窗口（tauri-plugin-single-instance）
 //! - 托盘：左键显示窗口，菜单「打开主界面 / 退出」
 //! - 内嵌本地服务：在后台线程起 shulian-server（axum，127.0.0.1 随机端口 + 随机 token），
@@ -238,7 +238,7 @@ fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>, info: &ServerInfo, op
         Err(_) => return,
     };
     let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-        .title("枢联")
+        .title("Tolink")
         .inner_size(1200.0, 820.0)
         .min_inner_size(900.0, 600.0)
         .center()
@@ -263,7 +263,14 @@ fn apply_auto_start(enabled: bool) -> Result<(), String> {
     let exe_str = exe.to_string_lossy().to_string();
     // 计划任务（schtasks）而非 Run 键：与旧版一致，/rl highest 支持「静默到托盘」且
     // 不受 UAC「Run 键静默跳过」问题影响；/f 覆盖幂等，/delete /f 删除幂等。
-    const TASK: &str = "Shulian_AutoStart";
+    const TASK: &str = "Tolink_AutoStart";
+    // 品牌更名前（枢联/Shulian）创建的旧任务一并清掉，避免登录时被旧路径拉起报错
+    for legacy in ["Shulian_AutoStart"] {
+        let _ = std::process::Command::new("schtasks.exe")
+            .creation_flags(0x08000000)
+            .args(["/delete", "/tn", legacy, "/f"])
+            .status();
+    }
     let status = if enabled {
         std::process::Command::new("schtasks.exe")
             .creation_flags(0x08000000) // CREATE_NO_WINDOW
@@ -301,7 +308,7 @@ fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, info: ServerInfo, live: Arc
     let opts_for_tray = live.clone();
 
     let mut builder = TrayIconBuilder::with_id("main")
-        .tooltip("枢联")
+        .tooltip("Tolink")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {

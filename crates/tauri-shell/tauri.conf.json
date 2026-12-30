@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "枢联",
+  "productName": "Tolink",
   "version": "0.1.0",
   "identifier": "com.starcodedev.shulian",
   "build": {
