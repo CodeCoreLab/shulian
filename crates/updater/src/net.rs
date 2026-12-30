@@ -35,20 +35,141 @@ fn e<T>(msg: impl Into<String>) -> UpResult<T> {
     Err(UpdaterError(msg.into()))
 }
 
-/// 校验 URL 协议：https 一律允许；http 只允许回环（127.0.0.1 / localhost / [::1]）。
+/// 校验 URL 协议：https 一律允许；http 只允许精确回环主机（127.0.0.1 / localhost / ::1）。
+/// 用标准 URI 解析而非前缀字符串匹配：防止 `http://127.0.0.1@evil.com`（userinfo 伪装）
+/// 或 `http://127.0.0.1.evil.com`（域名后缀伪装）绕过回环校验。
 pub fn validate_url(url: &str) -> UpResult<()> {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return Ok(());
+    if url.chars().any(|c| c.is_control() || c == '\\' || c == ' ') {
+        return e(format!("更新地址含非法字符: {url}"));
     }
-    if let Some(rest) = lower.strip_prefix("http://") {
-        let host = rest.split('/').next().unwrap_or("");
-        let host_no_port = host.split(':').next().unwrap_or("");
-        if host_no_port == "127.0.0.1" || host_no_port == "localhost" || host_no_port == "[::1]" {
-            return Ok(());
+    let uri: ureq::http::Uri = url
+        .parse()
+        .map_err(|_| UpdaterError(format!("更新地址不是合法 URI: {url}")))?;
+    let scheme = uri.scheme_str().unwrap_or("").to_ascii_lowercase();
+    let host = uri.host().unwrap_or("").to_ascii_lowercase();
+    if let Some(auth) = uri.authority() {
+        if auth.as_str().contains('@') {
+            return e(format!("更新地址不允许包含 userinfo 凭据: {url}"));
         }
     }
-    e(format!("更新地址必须是 HTTPS（仅回环允许 HTTP）: {url}"))
+    match scheme.as_str() {
+        "https" => {
+            if host.is_empty() {
+                return e(format!("HTTPS 地址缺少主机名: {url}"));
+            }
+            Ok(())
+        }
+        "http" => {
+            if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+                Ok(())
+            } else {
+                e(format!("更新地址必须是 HTTPS（仅回环允许 HTTP）: {url}"))
+            }
+        }
+        _ => e(format!("更新地址必须是 HTTPS（仅回环允许 HTTP）: {url}")),
+    }
+}
+
+/// 手动跟随重定向（最多 6 次），每一跳重新执行 `validate_url`，拒绝 HTTPS → HTTP 降级跳转。
+/// 返回最终非重定向响应（调用方校验 200）。
+fn follow_checked(agent: &ureq::Agent, url: &str) -> UpResult<ureq::http::Response<ureq::Body>> {
+    let mut current = url.to_string();
+    for _ in 0..=6 {
+        validate_url(&current)?;
+        let resp = match agent.get(&current).call() {
+            Ok(r) => r,
+            Err(ureq::Error::StatusCode(code)) => {
+                return e(format!("下载 {current} 失败：HTTP {code}"));
+            }
+            Err(err) => return e(format!("下载 {current} 失败：{err}")),
+        };
+        let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            let loc = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| UpdaterError(format!("HTTP {status} 重定向缺少 Location 头")))?
+                .to_string();
+            current = resolve_redirect(&current, &loc)?;
+            continue;
+        }
+        return Ok(resp);
+    }
+    e("更新下载重定向次数超过上限（6 次）")
+}
+
+/// 解析相对/绝对 Location 到新的绝对 URL（支持绝对 http(s)://、协议相对 //host/path、绝对路径 /path、
+/// 相对路径、`?query`，并规范化 `.`/`..` 路径段；fragment 不参与请求会被剥离）。
+fn resolve_redirect(base: &str, loc: &str) -> UpResult<String> {
+    let loc = loc.trim();
+    if loc.is_empty() {
+        return e("Location 跳转目标为空");
+    }
+    if loc.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\') {
+        return e(format!("非法的 Location 跳转目标: {loc}"));
+    }
+    // fragment 仅客户端使用，不发送给服务端；纯 #fragment 指向当前地址（去 fragment）
+    let base_no_frag = base.split('#').next().unwrap_or(base);
+    let loc = loc.split('#').next().unwrap_or("");
+    if loc.is_empty() {
+        return Ok(base_no_frag.to_string());
+    }
+    let lower = loc.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(loc.to_string());
+    }
+    // 其他 scheme（file:/ftp:/javascript: 等）一律拒绝
+    if let Some(colon) = loc.find(':') {
+        let slash = loc.find('/').unwrap_or(usize::MAX);
+        if colon < slash {
+            return e(format!("Location 跳转只允许 http/https 目标: {loc}"));
+        }
+    }
+    let b: ureq::http::Uri = base_no_frag
+        .parse()
+        .map_err(|_| UpdaterError("基础 URL 解析失败".into()))?;
+    let scheme = b.scheme_str().unwrap_or("https");
+    let auth = b.authority().map(|a| a.as_str()).unwrap_or("");
+    let base_path = b.path();
+    if loc.starts_with("//") {
+        return Ok(format!("{scheme}:{loc}"));
+    }
+    let (loc_path, loc_query) = match loc.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (loc, None),
+    };
+    let path = if loc_path.is_empty() {
+        // 只带查询串：沿用基准路径
+        base_path.to_string()
+    } else if loc_path.starts_with('/') {
+        normalize_path(loc_path)
+    } else {
+        let dir = base_path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        normalize_path(&format!("{dir}/{loc_path}"))
+    };
+    let query = loc_query.map(|q| format!("?{q}")).unwrap_or_default();
+    Ok(format!("{scheme}://{auth}{path}{query}"))
+}
+
+/// 按 RFC 3986 remove_dot_segments 语义消解路径中的 `.` / `..` / 重复斜杠，保留末尾斜杠。
+fn normalize_path(path: &str) -> String {
+    let trailing_slash = path.ends_with('/');
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            s => segs.push(s),
+        }
+    }
+    let mut out = format!("/{}", segs.join("/"));
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
+    }
+    out
 }
 
 fn base_url(env_key: &str) -> String {
@@ -71,7 +192,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .build();
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
-        .max_redirects(6)
+        // 关闭自动跟随：改由 follow_checked 逐跳校验协议（禁 HTTPS→HTTP 降级）
+        .max_redirects(0)
         .tls_config(tls)
         .build()
         .into()
@@ -79,13 +201,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 fn get_limited(agent: &ureq::Agent, url: &str, max_bytes: u64) -> UpResult<Vec<u8>> {
     validate_url(url)?;
-    let mut resp = match agent.get(url).call() {
-        Ok(r) => r,
-        Err(ureq::Error::StatusCode(code)) => {
-            return e(format!("下载 {url} 失败：HTTP {code}"));
-        }
-        Err(err) => return e(format!("下载 {url} 失败：{err}")),
-    };
+    let mut resp = follow_checked(agent, url)?;
     if resp.status().as_u16() != 200 {
         return e(format!("下载 {url} 返回非 200：{}", resp.status().as_u16()));
     }
@@ -154,11 +270,7 @@ pub fn download(_cfg: &ToolConfig, manifest: &UpdateManifest, target: &Path, tim
     validate_url(&url)?;
     let agent = agent(timeout);
     let result = (|| -> UpResult<()> {
-        let mut resp = match agent.get(&url).call() {
-            Ok(r) => r,
-            Err(ureq::Error::StatusCode(code)) => return e(format!("下载更新包失败：HTTP {code}")),
-            Err(err) => return e(format!("下载更新包失败：{err}")),
-        };
+        let mut resp = follow_checked(&agent, &url).map_err(|err| UpdaterError(format!("下载更新包失败：{err}")))?;
         if resp.status().as_u16() != 200 {
             return e(format!("下载更新包返回非 200：{}", resp.status().as_u16()));
         }
@@ -226,6 +338,76 @@ mod tests {
         assert!(validate_url("http://localhost:9/x").is_ok());
         assert!(validate_url("http://example.com/x").is_err());
         assert!(validate_url("file:///c:/x").is_err());
+    }
+
+    #[test]
+    fn url_validation_rejects_userinfo_and_suffix_deception() {
+        assert!(validate_url("http://127.0.0.1@evil.com/x").is_err());
+        assert!(validate_url("http://127.0.0.1.evil.com/x").is_err());
+        assert!(validate_url("http://localhost.evil.com/x").is_err());
+        assert!(validate_url("http://user:pw@127.0.0.1/x").is_err());
+        assert!(validate_url("https://github.com:443/x").is_ok());
+        assert!(validate_url("https:///path-only").is_err());
+    }
+
+    #[test]
+    fn redirect_resolution_handles_relative_and_https_to_http_checked_by_caller() {
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/releases/latest/download/a", "/o/r/releases/download/v1/b").unwrap(),
+            "https://github.com/o/r/releases/download/v1/b"
+        );
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/releases/latest/download/update.json", "other.json").unwrap(),
+            "https://github.com/o/r/releases/latest/download/other.json"
+        );
+        assert_eq!(
+            resolve_redirect("https://github.com/a", "//objects.githubusercontent.com/x").unwrap(),
+            "https://objects.githubusercontent.com/x"
+        );
+        // 降级 http 跳转会被 follow_checked 的 validate_url 拒绝
+        assert!(validate_url(&resolve_redirect("https://github.com/a", "http://evil.com/x").unwrap()).is_err());
+    }
+
+    #[test]
+    fn redirect_resolution_normalizes_dot_segments_and_rejects_bad_targets() {
+        // `..` 与 `.` 规范化（含逃逸根）
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/download/a", "../v2/b").unwrap(),
+            "https://github.com/o/r/v2/b"
+        );
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/a", "../../../x").unwrap(),
+            "https://github.com/x"
+        );
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/a", "./b/").unwrap(),
+            "https://github.com/o/r/b/"
+        );
+        // 仅查询串沿用基准路径
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/a?x=1", "?y=2").unwrap(),
+            "https://github.com/o/r/a?y=2"
+        );
+        // fragment 剥离；纯 fragment 指向基准（去 fragment）
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/a", "/b/c#frag").unwrap(),
+            "https://github.com/b/c"
+        );
+        assert_eq!(
+            resolve_redirect("https://github.com/o/r/a?x=1#top", "#top").unwrap(),
+            "https://github.com/o/r/a?x=1"
+        );
+        // 非 http(s) scheme 与非法字符拒绝
+        assert!(resolve_redirect("https://github.com/a", "file:///c:/x").is_err());
+        assert!(resolve_redirect("https://github.com/a", "javascript:alert(1)").is_err());
+        assert!(resolve_redirect("https://github.com/a", "").is_err());
+        assert!(resolve_redirect("https://github.com/a", "/b c").is_err());
+        assert!(resolve_redirect("https://github.com/a", "HTTP://evil.com/x").is_ok());
+        // 协议相对 + 非默认端口保留
+        assert_eq!(
+            resolve_redirect("http://127.0.0.1:8080/a/b", "//127.0.0.1:8080/c").unwrap(),
+            "http://127.0.0.1:8080/c"
+        );
     }
 
     #[test]

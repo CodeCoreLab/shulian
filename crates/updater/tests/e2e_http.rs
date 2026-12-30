@@ -13,8 +13,12 @@ use ed25519_dalek::{Signer, SigningKey};
 use shulian_updater::manifest::{ToolConfig, UpdateManifest};
 use shulian_updater::net::{download, latest};
 
-/// 极简 HTTP 夹具：返回一个路由表 {(path, bytes)}。
+/// 极简 HTTP 夹具：返回一个路由表 {(path, bytes)}，并支持 {(path, Location)} 302 跳转。
 fn serve(routes: Vec<(String, Vec<u8>)>) -> u16 {
+    serve_redirects(routes, vec![])
+}
+
+fn serve_redirects(routes: Vec<(String, Vec<u8>)>, redirects: Vec<(String, String)>) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -31,6 +35,14 @@ fn serve(routes: Vec<(String, Vec<u8>)>) -> u16 {
                 .nth(1)
                 .unwrap_or("/")
                 .to_string();
+            let redirect_to = redirects.iter().find(|(p, _)| *p == path).map(|(_, to)| to.clone());
+            if let Some(loc) = redirect_to {
+                let r = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(r.as_bytes());
+                continue;
+            }
             let body = routes
                 .iter()
                 .find(|(p, _)| *p == path)
@@ -181,4 +193,90 @@ fn e2e_download_rejects_tampered_payload() {
     let r = download(&cfg, &tampered, &out, Duration::from_secs(20));
     assert!(r.is_err(), "哈希不符必须被拒");
     assert!(!out.exists(), "失败后必须删掉半成品");
+}
+
+#[test]
+fn e2e_follows_relative_redirects_and_rejects_downgrade_and_loops() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = fixture("1.0.3", b"REDIRECTED-PAYLOAD".to_vec());
+    let pk = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        f.sk.verifying_key().as_bytes(),
+    );
+    let pkg_rel = "/CodeCoreLab/xmtool/releases/v1.0.3/shulian-1.0.3-setup.exe".to_string();
+    let orig_asset =
+        "/CodeCoreLab/xmtool/releases/download/v1.0.3/shulian-1.0.3-setup.exe".to_string();
+    let orig_json = "/CodeCoreLab/xmtool/releases/latest/download/update.json".to_string();
+    let orig_sig = "/CodeCoreLab/xmtool/releases/latest/download/update.json.sig".to_string();
+
+    // 1) 三类 Location 混合：../ 相对路径、绝对路径、同目录裸文件名
+    let redirects = vec![
+        (orig_asset.clone(), "../../v1.0.3/shulian-1.0.3-setup.exe".to_string()),
+        (orig_json.clone(), "/mirror/update.json".to_string()),
+        (orig_sig.clone(), "sig-real".to_string()),
+    ];
+    let sig_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        f.sk.sign(&f.manifest.signing_payload()).to_bytes(),
+    )
+    .into_bytes();
+    let port = serve_redirects(
+        vec![
+            ("/mirror/update.json".to_string(), serde_json::to_vec(&f.manifest).unwrap()),
+            (
+                "/CodeCoreLab/xmtool/releases/latest/download/sig-real".to_string(),
+                sig_b64,
+            ),
+            (pkg_rel, f.payload.clone()),
+        ],
+        redirects,
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    std::env::set_var("STARCODEDEV_UPDATE_BASE_URL", &base);
+    std::env::set_var("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL", &base);
+    let cfg = cfg(&pk);
+
+    let m = latest(&cfg).expect("带重定向的 latest 应成功").expect("应有新版本");
+    assert_eq!(m.version, "1.0.3");
+
+    let out = std::env::temp_dir().join(format!("shulian-e2e-redir-{}.exe", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    download(&cfg, &m, &out, Duration::from_secs(20)).expect("经相对跳转下载应通过");
+    assert_eq!(std::fs::read(&out).unwrap(), f.payload);
+    let _ = std::fs::remove_file(&out);
+
+    let asset_route = format!(
+        "/{}/releases/download/{}/{}",
+        m.repository, m.tag, m.asset
+    );
+
+    // 2) 死循环跳转超过 6 跳必须失败，且不写半成品
+    let p2 = serve_redirects(
+        vec![],
+        vec![
+            (asset_route.clone(), "/loop-a".to_string()),
+            ("/loop-a".to_string(), "/loop-b".to_string()),
+            ("/loop-b".to_string(), "/loop-a".to_string()),
+        ],
+    );
+    std::env::set_var("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL", format!("http://127.0.0.1:{p2}"));
+    let err = download(&cfg, &m, &out, Duration::from_secs(10)).unwrap_err().to_string();
+    assert!(err.contains("重定向次数超过上限"), "错误应指向跳数上限，实际: {err}");
+    assert!(!out.exists());
+
+    // 3) 跳转到非回环 http（降级）与 userinfo 伪装必须被拦下（不发起外网请求）
+    for (loc, expect_sub) in [
+        ("http://evil.invalid/pkg", "HTTPS"),
+        ("http://127.0.0.1@evil.invalid/x", "userinfo"),
+        ("file:///c:/windows/win.ini", "只允许 http/https"),
+    ] {
+        let p3 = serve_redirects(vec![], vec![(asset_route.clone(), loc.to_string())]);
+        std::env::set_var("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL", format!("http://127.0.0.1:{p3}"));
+        let err = download(&cfg, &m, &out, Duration::from_secs(5)).unwrap_err().to_string();
+        assert!(err.contains(expect_sub), "恶意跳转 {loc} 拒绝原因不符预期: {err}");
+        assert!(!out.exists());
+    }
+
+    std::env::remove_var("STARCODEDEV_UPDATE_BASE_URL");
+    std::env::remove_var("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL");
 }
