@@ -35,6 +35,7 @@ fn state(token: &str) -> Arc<AppState> {
         launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
         on_settings_changed: None,
+        local_admin_lock: tokio::sync::Mutex::new(()),
     })
 }
 

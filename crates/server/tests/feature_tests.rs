@@ -58,6 +58,7 @@ fn state_with(db_path: &std::path::Path, token: &str, launcher: Arc<RecordingLau
         launcher,
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
         on_settings_changed: None,
+        local_admin_lock: tokio::sync::Mutex::new(()),
     })
 }
 
@@ -593,6 +594,7 @@ async fn settings_route_triggers_change_hook_and_validates_resolution() {
         on_settings_changed: Some(Arc::new(move |s| {
             seen_cb.lock().unwrap().push(s.topmost);
         })),
+        local_admin_lock: tokio::sync::Mutex::new(()),
     });
     let app = router(state);
     let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"topmost":true}"#)).await;

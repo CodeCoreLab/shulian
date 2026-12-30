@@ -132,6 +132,7 @@ fn start_local_server(
         launcher: platform_launcher(),
         admin: platform_admin(),
         on_settings_changed: on_settings,
+        local_admin_lock: tokio::sync::Mutex::new(()),
     });
 
     let (tx, rx) = mpsc::channel::<Result<(u16, String), String>>();

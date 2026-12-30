@@ -87,6 +87,7 @@ async fn main() {
         launcher: platform_launcher(),
         admin: platform_admin(),
         on_settings_changed: None,
+        local_admin_lock: tokio::sync::Mutex::new(()),
     });
 
     let (listener, addr) = match bind_loopback(port).await {

@@ -777,30 +777,49 @@ async function loadLocalRdp() {
 }
 
 async function setLocalRdpEnabled(enabled) {
+  if (!tryEnter(null, "srvOp")) { await loadLocalRdp(); return; }
+  $("srvEnabled").disabled = true;
+  $("btnSrvPort").loading = true;
   try {
     await api("POST", "/api/local-rdp/enabled", { enabled });
     toast(enabled ? "已启用远程桌面" : "已禁用远程桌面");
-    await waitLocalRdp(Number($("srvPort").value), enabled);
+    await waitLocalRdp(enabled);
   } catch (e) {
     reportError("操作失败", e);
+  } finally {
+    $("srvEnabled").disabled = false;
+    $("btnSrvPort").loading = false;
+    exitEnter("srvOp");
+    await loadLocalRdp();
   }
-  await loadLocalRdp();
 }
 
-async function waitLocalRdp(port, wantListening, timeoutMs = 8000) {
+/** 轮询直到后端返回的监听状态与期望一致（直接读 status 对象，不回读正在编辑的输入框 DOM）。
+ *  只有在「不在编辑端口输入框」时，才在最后一轮刷新输入框显示值。 */
+async function waitLocalRdp(wantListening, timeoutMs = 6000) {
   const t0 = Date.now();
+  let last = null;
   while (Date.now() - t0 < timeoutMs) {
-    const s = await loadLocalRdp();
-    if (s && s.port === port && s.listening === wantListening) return true;
-    await new Promise((r) => setTimeout(r, 400));
+    try {
+      last = await api("GET", "/api/local-rdp/status");
+      if (last.listening === wantListening) return last;
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 300));
   }
-  await loadLocalRdp();
-  return false;
+  return last;
 }
 
 async function setLocalRdpPort() {
-  const port = Number(String($("srvPort").value).trim());
-  if (!port || port < 1 || port > 65535 || !Number.isInteger(port)) { toast("端口范围必须在 1 到 65535 之间"); return; }
+  if (!tryEnter(null, "srvOp")) { toast("上一个远程桌面操作正在进行中，请稍候"); await loadLocalRdp(); return; }
+  const raw = String($("srvPort").value).trim();
+  const port = Number(raw);
+  if (!raw || !Number.isInteger(port) || port < 1 || port > 65535) {
+    exitEnter("srvOp");
+    toast("端口范围必须在 1 到 65535 之间");
+    return;
+  }
+  $("btnSrvPort").loading = true;
+  $("srvEnabled").disabled = true;
   let failed = false;
   try {
     await api("POST", "/api/local-rdp/port", { port });
@@ -808,13 +827,18 @@ async function setLocalRdpPort() {
   } catch (e) {
     failed = true;
     reportError("改端口失败", e);
+  } finally {
+    $("btnSrvPort").loading = false;
+    $("srvEnabled").disabled = false;
+    exitEnter("srvOp");
   }
-  const s = await loadLocalRdp();
-  const ok = failed ? (s && s.port === port) : await waitLocalRdp(port, true);
-  if (s && !s.listening && !failed) {
-    // 服务被停用时改端口成功但端口未监听属于正常态，不报错
-  } else if (!ok && !failed) {
-    toastErr(`端口已写入，但 ${port} 尚未监听（服务可能还在重启）`, 3600);
+  const st = await loadLocalRdp();
+  if (!failed && st && st.listening !== true) {
+    const after = await waitLocalRdp(true, 5000);
+    await loadLocalRdp();
+    if (!after || after.listening !== true) {
+      toastErr(`端口已写入，但 ${port} 尚未监听（服务可能未启动或端口被占用）`, 3600);
+    }
   }
 }
 

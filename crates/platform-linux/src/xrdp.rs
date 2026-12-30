@@ -216,7 +216,29 @@ impl LocalServerAdmin for XrdpAdmin {
         let action = if enabled { "start" } else { "stop" };
         let out = Command::new("systemctl").args([action, "xrdp"]).output();
         match out {
-            Ok(o) if o.status.success() => Ok(()),
+            Ok(o) if o.status.success() => {
+                // systemctl 返回时服务可能仍处 activating（端口未 bind）：轮询确认真实状态收敛，不假成功
+                let port = read_ini_port(XRDP_INI);
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while std::time::Instant::now() < deadline {
+                    let active = service_active();
+                    if active && (!enabled || port_listening(port)) {
+                        return Ok(());
+                    }
+                    if !enabled && !active {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                if !enabled && !service_active() {
+                    return Ok(());
+                }
+                if enabled && service_active() {
+                    // 进程 active 但 8s 未监听端口：明确报错提示用户检查端口占用
+                    return Err(LaunchError(format!("xrdp 已启动（active）但端口 {port} 在 8 秒内未监听，请检查端口占用")));
+                }
+                Err(LaunchError(format!("systemctl {action} xrdp 后服务仍未进入预期状态（active={}）", service_active())))
+            },
             Ok(o) => Err(LaunchError(format!(
                 "systemctl {action} xrdp 失败（退出码 {:?}）: {}",
                 o.status.code(),

@@ -31,6 +31,8 @@ pub struct AppState {
     pub admin: Arc<dyn LocalServerAdmin>,
     /// 设置保存/备份导入成功后的可选回调（Tauri 壳据此即时应用置顶/托盘/自启行为，无需重启）。
     pub on_settings_changed: Option<SettingsChangeHook>,
+    /// 串行化本机远程桌面写操作（改端口/启停）：防止并发请求交错执行 xrdp.ini 改写与 systemctl restart。
+    pub local_admin_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -927,6 +929,7 @@ async fn local_rdp_enabled(
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
+    let _permit = st.local_admin_lock.lock().await;
     let admin = st.admin.clone();
     match tokio::task::spawn_blocking(move || admin.set_enabled(b.enabled)).await {
         Ok(Ok(())) => Json(json!({"ok": true})).into_response(),
@@ -951,6 +954,7 @@ async fn local_rdp_port(
     if !(1..=65535).contains(&b.port) {
         return err(StatusCode::BAD_REQUEST, "端口范围必须在 1 到 65535 之间。");
     }
+    let _permit = st.local_admin_lock.lock().await;
     let admin = st.admin.clone();
     let port = b.port as u16;
     match tokio::task::spawn_blocking(move || admin.set_port(port)).await {

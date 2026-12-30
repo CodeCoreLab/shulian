@@ -27,6 +27,7 @@ fn state() -> Arc<AppState> {
         launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
         on_settings_changed: None,
+        local_admin_lock: tokio::sync::Mutex::new(()),
     })
 }
 
@@ -192,6 +193,7 @@ async fn gate_blocks_business_routes_in_new_session() {
             launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
             admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
             on_settings_changed: None,
+            local_admin_lock: tokio::sync::Mutex::new(()),
         })
     };
 
