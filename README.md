@@ -84,6 +84,7 @@ PATH="/c/mingw64/bin:$PATH" cargo build --release --manifest-path crates/tauri-s
   `tolink-<ver>-setup.exe`、`tolink-<ver>-win-x64.zip`、`update.json`、`update.json.sig`（提供 `--private-key` 时）、`SHA256SUMS.txt`。
 - 更新通道：`tool_id=tolink`、`repository=CodeCoreLab/tolink`，安装目录 `%LOCALAPPDATA%\StarCodeDev\tolink`，
   与非 Rust 版（`xmdesktop`）的安装目录、配置、单实例互斥、更新清单**完全隔离**。
+- 更新频道：安装包内 `release_tag` 固定为 `null`（跟随 `latest` 频道）；`--release-tag` 只写清单 `tag`，固定频道须显式用 `--channel-tag`（避免把安装包锁死在某个固定 Release tag 上）。
 - 更新器行为：常驻模式拉起主程序并定期检查；发现新版本 → 下载 → 验签 + SHA-256 → 关闭安装目录内的业务进程 → 静默安装 → 自动重启。
   `--check` 只检查（供界面「检查更新」调用，不下载安装包），`--once` 检查一次有更新就装。
 - CI：每次 push 自动构建并打未签名测试包（workflow artifact）；手动触发并勾选 `sign_release=true` 时，用仓库 Secret

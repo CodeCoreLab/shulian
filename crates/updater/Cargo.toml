@@ -1,6 +1,6 @@
 [package]
 name = "shulian-updater"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "StarCodeDev 独立签名更新器（Rust 重写，Ed25519 验签 + 流式 SHA-256）"
 

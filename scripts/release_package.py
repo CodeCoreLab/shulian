@@ -92,7 +92,7 @@ def build_update_config(args, out_dir: Path) -> dict:
         "processes": args.processes or [args.executable, "shulian-server.exe"],
         "public_key": args.public_key,
         "update_seconds": args.update_seconds,
-        "release_tag": args.release_tag or None,
+        "release_tag": args.channel_tag or None,
         "launch_on_start": not args.no_launch_on_start,
     }
     # 配置必须能通过 Rust 端 validate_config 同等规则：严格版本号、相对文件名等
@@ -104,6 +104,8 @@ def build_update_config(args, out_dir: Path) -> dict:
         raise SystemExit(f"asset_prefix 不合法: {cfg['asset_prefix']}")
     if len(base64.b64decode(cfg["public_key"], validate=True)) != 32:
         raise SystemExit("public_key 必须是 32 字节 Base64")
+    if not args.channel_tag and cfg["release_tag"] is not None:
+        raise SystemExit("内部错误: 未指定 channel-tag 时 update-config.json.release_tag 必须为 None")
     (out_dir / "update-config.json").write_text(
         json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -170,7 +172,8 @@ def main() -> None:
     p.add_argument("--processes", nargs="*", default=None)
     p.add_argument("--public-key", default=DEFAULT_PUBLIC_KEY)
     p.add_argument("--update-seconds", type=int, default=1800)
-    p.add_argument("--release-tag", default="")
+    p.add_argument("--release-tag", default="", help="Release tag 名（写进 update.json.tag，默认 v<version>）")
+    p.add_argument("--channel-tag", default="", help="固定更新频道 tag（写进 update-config.json.release_tag；默认空 = 跟随 latest 频道）")
     p.add_argument("--no-launch-on-start", action="store_true")
     p.add_argument("--require-admin", action="store_true", help="安装包是否请求管理员权限（默认 user 即可，因写 %LOCALAPPDATA%）".replace("%", "%%"))
     p.add_argument("--no-shortcuts", action="store_true")

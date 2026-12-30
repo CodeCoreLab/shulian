@@ -242,6 +242,7 @@ jobs:
             --tool-id "tolink" \
             --asset-prefix "tolink" \
             --release-tag "$REL_TAG" \
+            --channel-tag "" \
             "${EXTRA[@]}"
           # 清单校验：文件名/哈希/大小对齐
           python - <<'PY'
@@ -252,7 +253,15 @@ jobs:
           assert p.is_file(), "setup 不存在"
           assert hashlib.sha256(p.read_bytes()).hexdigest() == m["sha256"], "sha 不一致"
           assert p.stat().st_size == m["size"], "size 不一致"
-          print("manifest check OK:", m["asset"], m["size"])
+          # 更新频道防锁死：客户端配置的 release_tag 必须为 None（跟随 latest），只有 update.json.tag 写 Release tag
+          cfg = json.loads((d / "update.json").read_text(encoding="utf-8"))  # 重新读确保
+          # 从 zip 内取 update-config.json 校验
+          import zipfile
+          with zipfile.ZipFile(d / f'tolink-{m["version"]}-win-x64.zip') as zf:
+              ucfg = json.loads(zf.read("update-config.json").decode("utf-8"))
+          assert ucfg["release_tag"] is None, f'update-config.json release_tag 必须为 null，实际 {ucfg["release_tag"]!r}'
+          assert ucfg["repository"] == "CodeCoreLab/tolink", f'update-config.json repository 错误: {ucfg["repository"]!r}'
+          print("manifest + update-config check OK:", m["asset"], m["size"])
           PY
 
       - name: 上传产物（win-x64：含安装包与更新清单）
