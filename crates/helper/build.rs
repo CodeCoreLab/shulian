@@ -53,7 +53,7 @@ fn main() {
     }
     // 只把 manifest 链进 bin 本尊（compile_for），**不要**链进 test harness：
     // requireAdministrator 的 test exe 在非提权会话里根本起不来（Access denied）。
-    embed_resource::compile_for("shulian-helper.rc", &["shulian-helper"], embed_resource::NONE)
+    embed_resource::compile_for("shulian-helper.rc", ["shulian-helper"], embed_resource::NONE)
         .manifest_required()
         .expect("嵌入 helper manifest 失败（requireAdministrator 必须生效）");
 }

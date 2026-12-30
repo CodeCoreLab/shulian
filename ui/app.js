@@ -11,11 +11,16 @@ const TOKEN = (() => {
 let editingId = null;
 let currentGroup = null;
 let sortable = null;
+/** 勾选的连接 id 集合：跨筛选/刷新保留，删除记录时自动清理 */
+const selectedIds = new Set();
+/** 已知分组覆盖（组名数组），并入筛选下拉 */
+let overrideGroups = [];
+/** 启动门禁倒计时定时器 */
+let gateTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
-/** 等待 Shoelace 组件注册完成（模块脚本延迟执行，app.js 是同步脚本先跑）。
- *  不等待时冷启动会撞上 sl-dialog 未定义 → dlg.show is not a function。 */
+/** 等待 Shoelace 组件注册完成（模块脚本延迟执行，app.js 是同步脚本先跑）。 */
 async function waitComponents(timeoutMs = 3000) {
   if (customElements.get("sl-dialog")) return;
   await Promise.race([
@@ -24,7 +29,7 @@ async function waitComponents(timeoutMs = 3000) {
   ]);
 }
 
-/** 对话框显示/隐藏：组件已升级用自带的 show()/hide()，未升级时退回 hidden 属性兜底。 */
+/** 对话框显示/隐藏：组件已升级用自带的 show()/hide()，未升级时退回 open 属性兜底。 */
 function dlgShow(sel) {
   const dlg = $(sel);
   if (typeof dlg.show === "function") { dlg.show(); return; }
@@ -38,7 +43,29 @@ function dlgHide(sel) {
   dlg.removeAttribute("open");
   dlg.hidden = true;
 }
+/** 防重复提交：按钮 loading 期间拦截键盘/脚本重复触发，避免慢操作（如 PBKDF2 200k）请求堆积。 */
+function tryEnter(fn, lockKey) {
+  const key = lockKey || fn.name || "fn";
+  tryEnter._flags = tryEnter._flags || {};
+  if (tryEnter._flags[key]) return false;
+  tryEnter._flags[key] = true;
+  return true;
+}
+function exitEnter(lockKey) {
+  tryEnter._flags = tryEnter._flags || {};
+  delete tryEnter._flags[lockKey];
+}
 
+function isDlgOpen(sel) {
+  const dlg = $(sel);
+  return !!(dlg && dlg.hasAttribute("open"));
+}
+
+/** 统一 API 调用：
+ *  - 423 + code=launch_locked → 弹门禁并抛错（err.data.code === "launch_locked"）
+ *  - 423 + code=locked（解锁接口返回的「锁定期中」）→ 不弹新门禁、不重置输入，把错误体原样抛出供调用方处理倒计时
+ *  - 409 / 业务 code=master_locked → 标记 master_locked 供调用方提示解锁主密码
+ */
 async function api(method, path, body) {
   const opts = { method, headers: { "X-Shulian-Token": TOKEN } };
   if (body !== undefined) {
@@ -49,15 +76,17 @@ async function api(method, path, body) {
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (res.status === 423) {
-    // 启动密码门禁：任何业务接口被拦截 → 弹解锁框
-    showGate();
-    throw new Error("launch_locked");
-  }
   if (!res.ok) {
+    const isLaunchLocked = res.status === 423 && (data && data.code === "launch_locked");
+    if (isLaunchLocked) {
+      try { await loadState(); } catch (_) {}
+      showGate();
+    }
     const msg = (data && data.error) ? data.error : `HTTP ${res.status}`;
     const err = new Error(msg);
+    err.status = res.status;
     err.data = data;
+    err.code = (data && data.code) || (isLaunchLocked ? "launch_locked" : "");
     throw err;
   }
   return data;
@@ -67,22 +96,38 @@ function toast(msg, ms = 2200) {
   const t = $("toast");
   t.textContent = msg;
   t.style.display = "block";
+  t.style.background = "#0b1a2e";
+  toast._err = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => { t.style.display = "none"; }, ms);
 }
-/** 错误提示：与普通 toast 相同，但记下标记，后续逻辑可避开覆盖成功提示。 */
-function toastErr(msg, ms = 3200) {
+function toastErr(msg, ms = 3400) {
   toast(msg, ms);
   toast._err = true;
+  $("toast").style.background = "#b91c1c";
+}
+
+/** 统一错误提示：识别门禁/主密码未解锁专用 code。 */
+function reportError(prefix, e) {
+  if (e && e.code === "launch_locked") { showGate(); return; }
+  if (e && e.code === "master_locked") {
+    toastErr(`${prefix}：主密码未解锁，请先点右上角「解锁」`, 3600);
+    if (state.master_configured && !state.unlocked) dlgShow("dlgUnlock");
+    return;
+  }
+  toastErr(`${prefix}：${(e && e.message) || e}`, 3600);
 }
 
 function relTime(unixSec) {
   if (!unixSec) return "从未";
   const diff = Date.now() / 1000 - unixSec;
+  if (diff < 0) return "刚刚";
   if (diff < 60) return "刚刚";
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
-  return `${Math.floor(diff / 86400)} 天前`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)} 天前`;
+  const d = new Date(unixSec * 1000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function esc(s) {
@@ -91,32 +136,41 @@ function esc(s) {
   }[c]));
 }
 
-// ---------- 渲染 ----------
-
-function renderRows() {
+// ---------- 列表渲染 ----------
+function visibleConnections() {
   const q = ($("filter").value || "").trim().toLowerCase();
   const g = $("groupFilter").value || "";
-  const list = connections.filter((c) => {
+  const gLower = g.toLowerCase();
+  return connections.filter((c) => {
     const hitQ = !q || [c.host, c.user_name, c.remark, c.group_name].some((v) => (v || "").toLowerCase().includes(q));
-    const hitG = !g || c.group_name === g;
+    const hitG = !g || (c.group_name || "").toLowerCase() === gLower;
     return hitQ && hitG;
   });
+}
 
+function renderRows() {
+  // 清理已删除连接的勾选
+  const liveIds = new Set(connections.map((c) => c.id));
+  for (const id of [...selectedIds]) { if (!liveIds.has(id)) selectedIds.delete(id); }
+
+  const list = visibleConnections();
   const body = $("rows");
   if (!list.length) {
     body.innerHTML = `<tr><td colspan="10" class="empty">${connections.length ? "无匹配记录" : "暂无连接记录"}</td></tr>`;
-    return;
-  }
-  body.innerHTML = list.map((c) => `
-    <tr data-id="${c.id}">
-      <td class="pick"><input type="checkbox" class="row-pick" data-pick="${c.id}" title="勾选后批量连接"></td>
+  } else {
+    body.innerHTML = list.map((c) => {
+      const checked = selectedIds.has(c.id) ? "checked" : "";
+      const selClass = selectedIds.has(c.id) ? "sel" : "";
+      return `
+    <tr data-id="${c.id}" class="${selClass}">
+      <td class="pick"><input type="checkbox" class="row-pick" data-pick="${c.id}" ${checked} title="勾选后批量连接"></td>
       <td class="drag-handle" title="拖动排序">⋮⋮</td>
       <td><span class="dot ${c._status || "unknown"}"></span>${c._status === "online" ? "在线" : c._status === "offline" ? "离线" : "未测"}</td>
-      <td class="host">${esc(c.host)}</td>
+      <td class="host" title="${esc(c.host)}">${esc(c.host)}</td>
       <td>${c.port}</td>
       <td>${esc(c.user_name)}</td>
       <td>${c.group_name ? `<sl-tag size="small">${esc(c.group_name)}</sl-tag>` : ""}</td>
-      <td class="remark">${esc(c.remark)}</td>
+      <td class="remark" title="${esc(c.remark)}">${esc(c.remark)}</td>
       <td>${relTime(c.last_connected_at)}</td>
       <td>
         <sl-button size="small" variant="primary" data-act="connect">连接</sl-button>
@@ -124,53 +178,85 @@ function renderRows() {
           <sl-icon-button slot="trigger" size="small" name="three-dots-vertical" label="更多"></sl-icon-button>
           <sl-menu>
             <sl-menu-item data-act="edit">编辑</sl-menu-item>
-            <sl-menu-item data-act="group">组设置…</sl-menu-item>
+            <sl-menu-item data-act="group">组覆盖设置…</sl-menu-item>
             <sl-menu-item data-act="rdp">导出 .rdp</sl-menu-item>
             <sl-menu-item data-act="repair">修复凭证</sl-menu-item>
             <sl-menu-item data-act="delete">删除</sl-menu-item>
           </sl-menu>
         </sl-dropdown>
       </td>
-    </tr>`).join("");
+    </tr>`;
+    }).join("");
+  }
+  updatePickAll(list);
 
-  // 仅在手工排序模式允许拖拽
+  // 仅在手工排序模式且未筛选（可见 = 全部）时允许拖拽，避免部分列表重排顺序歧义
   if (sortable) { sortable.destroy(); sortable = null; }
-  if (state.sort_mode !== "recent") {
+  const isFiltering = !!(($("filter").value || "").trim() || $("groupFilter").value);
+  if (state.sort_mode !== "recent" && !isFiltering) {
     sortable = Sortable.create(body, {
       handle: ".drag-handle", animation: 150, ghostClass: "sortable-ghost",
-      onEnd: async () => {
+      onEnd: async (evt) => {
         const ids = [...body.querySelectorAll("tr[data-id]")].map((tr) => Number(tr.dataset.id));
-        try { await api("POST", "/api/connections/reorder", { ids }); await loadConnections(); toast("排序已保存"); }
-        catch (e) { toast("排序失败：" + e.message); }
+        // 拖拽后的顺序更新到本地 connections，服务端保存失败时回滚界面顺序
+        const prev = connections.slice();
+        const byId = new Map(connections.map((c) => [c.id, c]));
+        connections = ids.map((id) => byId.get(id)).filter(Boolean);
+        try {
+          await api("POST", "/api/connections/reorder", { ids });
+          await loadConnections();
+          toast("排序已保存");
+        } catch (e) {
+          connections = prev;
+          renderRows();
+          reportError("排序失败", e);
+        }
+        void evt;
       },
     });
   }
 }
 
+function updatePickAll(visibleList) {
+  const pa = $("pickAll");
+  if (!pa) return;
+  const n = visibleList.filter((c) => selectedIds.has(c.id)).length;
+  pa.checked = visibleList.length > 0 && n === visibleList.length;
+  pa.indeterminate = n > 0 && n < visibleList.length;
+  $("selInfo").textContent = selectedIds.size ? `已选 ${selectedIds.size} 条` : "";
+  $("btnBatchConnect").textContent = selectedIds.size ? `批量连接(${selectedIds.size})` : "批量连接";
+}
+
 function renderGroups() {
-  const groups = [...new Set(connections.map((c) => c.group_name).filter(Boolean))].sort();
+  const groups = [...new Set([
+    ...connections.map((c) => c.group_name).filter(Boolean),
+    ...overrideGroups,
+  ])].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const sel = $("groupFilter");
   const cur = sel.value || "";
   sel.innerHTML = `<sl-option value="">全部分组</sl-option>` +
     groups.map((g) => `<sl-option value="${esc(g)}">${esc(g)}</sl-option>`).join("");
-  if (groups.includes(cur)) sel.value = cur;
+  // 若之前选中的分组因覆盖清除+连接删除而不存在了，回落「全部分组」
+  if (groups.includes(cur) || cur === "") sel.value = cur;
+  else sel.value = "";
 }
 
 function renderTopbar() {
   $("ver").textContent = "v" + (state.version || "0.1.0");
   $("pageMeta").textContent = `${state.count} 条记录`;
   $("btnUnlock").hidden = !state.master_configured || state.unlocked;
-  $("btnLock").hidden = !state.unlocked;
+  $("btnLock").hidden = !state.unlocked && !state.launch_unlocked;
   $("lockState").textContent = !state.master_configured
     ? "主密码：未配置"
     : state.unlocked ? "主密码：已解锁" : "主密码：未解锁";
 }
 
-// ---------- 数据 ----------
-
+// ---------- 数据加载 ----------
 async function loadState() {
   state = await api("GET", "/api/state");
   renderTopbar();
+  renderMasterSection();
+  renderLaunchSection();
 }
 
 async function loadConnections() {
@@ -179,6 +265,11 @@ async function loadConnections() {
   renderRows();
 }
 
+async function loadOverrideGroups() {
+  try { overrideGroups = (await api("GET", "/api/groups")) || []; } catch { overrideGroups = []; }
+}
+
+// ---------- 设置 ----------
 const RESOLUTION_PRESETS = ["全屏","1024*768","1280*720","1366*768","1440*900","1600*900","1680*1050","1920*1080","1920*1200","2560*1440","3840*2160"];
 let settingsCache = null;
 
@@ -208,7 +299,6 @@ async function loadSettings() {
   $("setEscToTray").checked = !!d.esc_to_tray;
   $("setTopmost").checked = !!d.topmost;
   $("setAutoStart").checked = !!d.auto_start;
-  // 17 个 mstsc 原生项（4 个 Disable* 在界面上取反成正向「显示效果」）
   $("advUseMultiMon").checked = !!a.UseMultiMon;
   $("advColorDepth").value = String(a.ColorDepth ?? 32);
   $("advShowConnectionBar").checked = a.ShowConnectionBar !== false;
@@ -223,7 +313,7 @@ async function loadSettings() {
   $("advShowThemes").checked = !a.DisableThemes;
   $("advBitmapCachePersist").checked = a.BitmapCachePersist !== false;
   $("advAutoReconnect").checked = a.AutoReconnect !== false;
-  $("advAuthLevel").value = String(Math.min(a.AuthLevel ?? 2, 2));
+  $("advAuthLevel").value = String(Math.min(Math.max(a.AuthLevel ?? 2, 0), 2));
   $("advConnectionType").value = String(a.ConnectionType ?? 7);
   $("advUseWebAuth").checked = !!a.UseWebAuth;
   state.sort_mode = d.sort_mode;
@@ -266,7 +356,6 @@ function collectSettings() {
 }
 
 // ---------- 主密码 ----------
-
 function renderMasterSection() {
   const cfg = !!state.master_configured;
   const unlocked = !!state.unlocked;
@@ -279,23 +368,26 @@ function renderMasterSection() {
     ? "未配置：凭据以本机密钥加密（Windows DPAPI / Linux machine-id）。"
     : unlocked
       ? "已解锁：凭据以主密码派生密钥（M1$）加密，换机可带走。"
-      : "未解锁：输入原主密码后才能修改或移除。";
+      : "未解锁：不能查看/使用 M1$ 密文；输入原主密码可修改或移除。";
 }
 
 async function saveMaster() {
-  const nw = $("masterNew").value;
-  const nw2 = $("masterNew2").value;
-  const old = $("masterOld").value;
-  if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
-  if (nw !== nw2) { toast("两次输入的新主密码不一致"); return; }
-  if (!nw) { toast("请输入新主密码（移除请用右侧按钮）"); return; }
+  if (!tryEnter(null, "saveMaster")) return;
   try {
-    const r = await api("POST", "/api/master/set", { new_pw: nw, old_pw: old });
-    $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
-    await loadState(); renderMasterSection();
-    await loadConnections();
-    toast(r.message || "主密码已保存");
-  } catch (e) { toast("保存失败：" + e.message, 3200); }
+    const nw = $("masterNew").value;
+    const nw2 = $("masterNew2").value;
+    const old = $("masterOld").value;
+    if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
+    if (!nw) { toast("请输入新主密码（移除请用右侧按钮）"); return; }
+    if (nw !== nw2) { toast("两次输入的新主密码不一致"); return; }
+    try {
+      const r = await api("POST", "/api/master/set", { new_pw: nw, old_pw: old });
+      $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
+      await loadState();
+      await loadConnections();
+      toast(r.message || "主密码已保存");
+    } catch (e) { reportError("保存失败", e); }
+  } finally { exitEnter("saveMaster"); }
 }
 
 async function removeMaster() {
@@ -305,14 +397,42 @@ async function removeMaster() {
   try {
     const r = await api("POST", "/api/master/set", { new_pw: "", old_pw: old });
     $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
-    await loadState(); renderMasterSection();
+    await loadState();
     await loadConnections();
     toast(r.message || "主密码已移除");
-  } catch (e) { toast("移除失败：" + e.message, 3200); }
+  } catch (e) { reportError("移除失败", e); }
 }
 
-// ---------- 操作 ----------
+async function unlock() {
+  if (!tryEnter(null, "unlock")) return;
+  try {
+    const pw = $("mPass").value;
+    if (!pw) { toast("请输入主密码"); return; }
+    try {
+      await api("POST", "/api/session/unlock", { pw });
+      dlgHide("dlgUnlock"); $("mPass").value = "";
+      await loadState(); await loadConnections(); toast("已解锁");
+    } catch (e) { reportError("解锁失败", e); }
+  } finally { exitEnter("unlock"); }
+}
 
+async function lock() {
+  try {
+    await api("POST", "/api/session/lock");
+    connections = []; // 门禁重新关闭时不保留列表明文到 DOM
+    renderRows();
+    await loadState();
+    if (!state.launch_unlocked) {
+      showGate();
+      toast("已锁定（含启动密码门禁）");
+    } else {
+      await loadConnections();
+      toast("已锁定主密码");
+    }
+  } catch (e) { reportError("锁定失败", e); }
+}
+
+// ---------- 连接 CRUD / 操作 ----------
 function openNew() {
   editingId = null;
   $("dlgEdit").label = "新建连接";
@@ -322,6 +442,7 @@ function openNew() {
 }
 
 function openEdit(c) {
+  if (!c) return;
   editingId = c.id;
   $("dlgEdit").label = "编辑连接";
   $("fHost").value = c.host; $("fPort").value = String(c.port); $("fUser").value = c.user_name;
@@ -330,36 +451,55 @@ function openEdit(c) {
 }
 
 async function saveEdit() {
-  const dto = {
-    host: $("fHost").value.trim(),
-    port: Number($("fPort").value) || 3389,
-    user_name: $("fUser").value.trim(),
-    secret: $("fPass").value,
-    group_name: $("fGroup").value.trim(),
-    remark: $("fRemark").value,
-  };
-  if (!dto.host) { toast("主机不能为空"); return; }
+  if (!tryEnter(null, "saveEdit")) return;
   try {
-    if (editingId == null) await api("POST", "/api/connections", dto);
-    else await api("PUT", `/api/connections/${editingId}`, dto);
-    dlgHide("dlgEdit");
-    await loadConnections(); await loadState();
-    toast("已保存");
-  } catch (e) { toast("保存失败：" + e.message, 3200); }
+    const host = $("fHost").value.trim();
+    const portRaw = String($("fPort").value).trim();
+    const port = portRaw === "" ? 3389 : Number(portRaw);
+    if (!host) { toast("主机不能为空"); return; }
+    if (!Number.isInteger(port) || port < 1 || port > 65535) { toast("端口范围必须在 1 到 65535 之间"); return; }
+    const dto = {
+      host,
+      port,
+      user_name: $("fUser").value.trim(),
+      secret: $("fPass").value,
+      group_name: $("fGroup").value.trim(),
+      remark: $("fRemark").value,
+    };
+    try {
+      if (editingId == null) await api("POST", "/api/connections", dto);
+      else await api("PUT", `/api/connections/${editingId}`, dto);
+      dlgHide("dlgEdit");
+      await loadConnections(); await loadState();
+      toast("已保存");
+    } catch (e) { reportError("保存失败", e); }
+  } finally { exitEnter("saveEdit"); }
 }
 
 async function deleteConn(id) {
   if (!confirm("删除这条连接记录？此操作不可恢复。")) return;
-  try { await api("DELETE", `/api/connections/${id}`); await loadConnections(); await loadState(); toast("已删除"); }
-  catch (e) { toast("删除失败：" + e.message); }
+  try {
+    await api("DELETE", `/api/connections/${id}`);
+    selectedIds.delete(id);
+    await loadConnections(); await loadState(); toast("已删除");
+  } catch (e) { reportError("删除失败", e); }
 }
 
 async function connectConn(id) {
   const btn = document.querySelector(`tr[data-id="${id}"] [data-act="connect"]`);
   if (btn) btn.loading = true;
-  try { await api("POST", `/api/connections/${id}/connect`); toast("已发起连接"); }
-  catch (e) { toast("连接失败：" + e.message, 3600); }
-  finally { if (btn) btn.loading = false; }
+  try {
+    await api("POST", `/api/connections/${id}/connect`);
+    toast("已发起连接");
+    await loadConnections();
+    // loadConnections 重建了行节点，恢复对应按钮 loading 状态清理
+  } catch (e) {
+    reportError("连接失败", e);
+  } finally {
+    const b2 = document.querySelector(`tr[data-id="${id}"] [data-act="connect"]`);
+    if (b2) b2.loading = false;
+    void btn;
+  }
 }
 
 async function repairCred(id) {
@@ -367,53 +507,88 @@ async function repairCred(id) {
   if (!c) return;
   try {
     const r = await api("POST", "/api/credentials/repair", { host: c.host });
-    toast(r.message || "已清理旧凭证");
-  } catch (e) { toast("修复凭证失败：" + e.message, 3200); }
+    if (r.ok === false) toast(r.message || "未发现旧凭证");
+    else toast(r.message || "已清理旧凭证");
+  } catch (e) { reportError("修复凭证失败", e); }
 }
 
 async function batchConnect() {
-  const ids = [...document.querySelectorAll("#rows tr[data-id].sel")].map((tr) => Number(tr.dataset.id));
+  const ids = [...selectedIds];
   if (!ids.length) { toast("请先勾选要连接的记录"); return; }
+  const btn = $("btnBatchConnect");
+  btn.loading = true;
   try {
     const r = await api("POST", "/api/connections/batch-connect", { ids });
     const fail = r.results.filter((x) => !x.ok).length;
-    toast(`批量连接完成：成功 ${r.ok_count} / 失败 ${fail}`, 3200);
+    const masterLocked = r.results.some((x) => !x.ok && x.code === "master_locked");
+    if (fail === 0) toast(`批量连接完成：成功 ${r.ok_count} 条`, 3200);
+    else toastErr(`批量连接完成：成功 ${r.ok_count} / 失败 ${fail}`, 3600);
+    if (masterLocked && state.master_configured && !state.unlocked) {
+      dlgShow("dlgUnlock");
+    }
     await loadConnections(); await loadState();
-  } catch (e) { toast("批量连接失败：" + e.message, 3200); }
+  } catch (e) { reportError("批量连接失败", e); }
+  finally { btn.loading = false; }
+}
+
+function triggerDownload(blob, filename) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+/** .rdp 文本编码为 UTF-16LE(BOM)：与 mstsc 原生保存格式一致，双击直接打开时中文用户名不乱码。 */
+function encodeUtf16Le(text) {
+  const arr = new Uint8Array(2 + text.length * 2);
+  arr[0] = 0xFF; arr[1] = 0xFE;
+  for (let i = 0; i < text.length; i++) {
+    const u = text.charCodeAt(i);
+    arr[2 + i * 2] = u & 0xFF;
+    arr[3 + i * 2] = u >> 8;
+  }
+  return new Uint8Array(arr);
 }
 
 async function exportRdp(id) {
   try {
     const res = await fetch(`/api/connections/${id}/rdp`, { headers: { "X-Shulian-Token": TOKEN } });
+    if (res.status === 423) { showGate(); return; }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const c = connections.find((x) => x.id === id);
-    const blob = new Blob([text], { type: "text/plain" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${(c && c.host) || "connection"}.rdp`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  } catch (e) { toast("导出失败：" + e.message); }
+    const safeHost = ((c && c.host) || "connection").replace(/[\\/:*?"<>|]/g, "_");
+    const port = (c && c.port) || 3389;
+    triggerDownload(new Blob([encodeUtf16Le(text)], { type: "application/x-rdp" }), `${safeHost}_${port}.rdp`);
+    toast("已导出 .rdp（不含密码）");
+  } catch (e) { reportError("导出失败", e); }
 }
 
 async function exportBackup() {
   try {
     const res = await fetch("/api/backup/export", { headers: { "X-Shulian-Token": TOKEN } });
-    if (res.status === 423) { showGate(); throw new Error("launch_locked"); }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (res.status === 423) { showGate(); return; }
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
     const blob = await res.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `shulian-backup-${Date.now()}.db`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    // 文件名优先取服务端 Content-Disposition
+    const cd = res.headers.get("content-disposition") || "";
+    const m = cd.match(/filename="([^"]+)"/);
+    const fname = m ? m[1] : `shulian-backup-${Date.now()}.db`;
+    triggerDownload(blob, fname);
     toast("备份已导出");
-  } catch (e) { toast("导出失败：" + (e.message === "launch_locked" ? "请先解锁启动密码" : e.message), 3600); }
+  } catch (e) { reportError("导出失败", e); }
 }
 
 async function importBackup(file) {
   if (!file) return;
+  if (file.size > 32 * 1024 * 1024) { toastErr("备份文件超过 32MB 上限"); return; }
   if (!confirm("导入将覆盖当前全部连接与设置（自动留 data.db.bak）。继续？")) return;
   try {
     const buf = await file.arrayBuffer();
@@ -428,14 +603,15 @@ async function importBackup(file) {
     if (res.status === 423) { showGate(); toast("请先解锁启动密码再导入", 3200); return; }
     if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
     toast(data.message || "已导入", 3200);
-    // 导入后会话态全变：重新取 state 决定是否弹门禁；再刷新列表/设置
+    selectedIds.clear();
+    connections = [];
+    renderRows();
     await loadState();
-    renderLaunchSection();
-    renderMasterSection();
     if (!state.launch_unlocked) { showGate(); return; }
     await loadSettings();
+    await loadOverrideGroups();
     await loadConnections();
-  } catch (e) { toast("导入失败：" + e.message, 4200); }
+  } catch (e) { toastErr("导入失败：" + e.message, 4200); }
 }
 
 async function scan() {
@@ -447,49 +623,89 @@ async function scan() {
     const on = results.filter((r) => r.online).length;
     $("scanInfo").textContent = `${on}/${results.length} 在线`;
     renderRows();
-  } catch (e) { $("scanInfo").textContent = "扫描失败"; toast("扫描失败：" + e.message); }
-}
-
-async function unlock() {
-  const pw = $("mPass").value;
-  if (!pw) { toast("请输入主密码"); return; }
-  try {
-    await api("POST", "/api/session/unlock", { pw });
-    dlgHide("dlgUnlock"); $("mPass").value = "";
-    await loadState(); renderMasterSection(); await loadConnections(); toast("已解锁");
-  } catch (e) { toast("解锁失败：" + e.message, 3000); }
-}
-
-async function lock() {
-  try { await api("POST", "/api/session/lock"); await loadState(); renderMasterSection(); await loadConnections(); toast("已锁定"); }
-  catch (e) { toast("锁定失败：" + e.message); }
+  } catch (e) { $("scanInfo").textContent = "扫描失败"; reportError("扫描失败", e); }
 }
 
 // ---------- 启动密码门禁 ----------
-
 function showGate() {
   const dlg = $("dlgLaunchGate");
-  if (dlg.open) return;
-  $("gateSecret").value = "";
-  $("launchGateHint").textContent = state.launch_locked_seconds > 0
-    ? `启动密码已锁定，请 ${state.launch_locked_seconds} 秒后重试`
-    : "本工具已设置启动密码，输入后才能查看连接列表。";
-  dlgShow("dlgLaunchGate");
+  refreshGateHint().then(() => {
+    if (!isDlgOpen("dlgLaunchGate")) dlgShow("dlgLaunchGate");
+  });
+  void dlg;
+}
+
+async function refreshGateHint() {
+  try {
+    state = await api("GET", "/api/state");
+    renderTopbar();
+  } catch (_) {}
+  const secs = Number(state.launch_locked_seconds || 0);
+  if (secs > 0) startGateCountdown(secs);
+  else {
+    stopGateCountdown();
+    $("launchGateHint").textContent = "本工具已设置启动密码，输入后才能查看连接列表。";
+    $("btnGateOk").disabled = false;
+  }
+}
+
+function stopGateCountdown() {
+  if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
+}
+
+function startGateCountdown(seconds) {
+  stopGateCountdown();
+  let left = Math.max(1, Math.ceil(seconds));
+  const render = () => {
+    if (left <= 0) {
+      stopGateCountdown();
+      $("btnGateOk").disabled = false;
+      $("launchGateHint").textContent = "本工具已设置启动密码，输入后才能查看连接列表。";
+      return;
+    }
+    const m = Math.floor(left / 60);
+    const s = left % 60;
+    $("launchGateHint").textContent = m > 0
+      ? `启动密码已锁定，请在 ${m} 分 ${s} 秒后重试`
+      : `启动密码已锁定，请在 ${s} 秒后重试`;
+    left -= 1;
+  };
+  render();
+  $("btnGateOk").disabled = true;
+  gateTimer = setInterval(render, 1000);
 }
 
 async function submitGate() {
   const secret = $("gateSecret").value;
   if (!secret) { toast("请输入启动密码"); return; }
+  if (!tryEnter(null, "submitGate")) return;
+  const btn = $("btnGateOk");
+  btn.loading = true;
   try {
     await api("POST", "/api/launch/unlock", { secret });
+    stopGateCountdown();
     dlgHide("dlgLaunchGate");
     $("gateSecret").value = "";
     await loadState();
     await loadSettings();
+    await loadOverrideGroups();
     await loadConnections();
     toast("已解锁");
   } catch (e) {
-    if (e.message !== "launch_locked") toast(e.message, 3200);
+    if (e.code === "launch_locked" && !(e.data && e.data.code === "locked")) {
+      // 业务门禁（一般不会由 /api/launch/unlock 返回）
+      showGate();
+    } else if (e.code === "locked") {
+      // 锁定期内：更新倒计时，不误当成业务门禁
+      startGateCountdown(Number((e.data && e.data.seconds) || 60));
+      toastErr(e.message || "启动密码已锁定", 3600);
+    } else {
+      $("gateSecret").value = "";
+      toast(e.message || "启动密码错误", 3200);
+    }
+  } finally {
+    btn.loading = false;
+    exitEnter("submitGate");
   }
 }
 
@@ -505,18 +721,23 @@ function renderLaunchSection() {
 }
 
 async function saveLaunchSecret() {
-  const newSecret = $("launchNew").value;
-  const oldSecret = $("launchOld").value;
-  if (!newSecret) { toast("请输入新启动密码"); return; }
+  if (!tryEnter(null, "saveLaunchSecret")) return;
   try {
-    const r = await api("POST", "/api/launch/set", { new_secret: newSecret, old_secret: oldSecret, remove: false });
-    $("launchNew").value = ""; $("launchOld").value = "";
-    await loadState();
-    renderLaunchSection();
-    toast(r.message || "已保存启动密码");
-  } catch (e) {
-    if (e.message !== "launch_locked") toast("保存失败：" + e.message, 3200);
-  }
+    const newSecret = $("launchNew").value;
+    const oldSecret = $("launchOld").value;
+    const confirmSecret = $("launchNew2").value;
+    if (!newSecret) { toast("请输入新启动密码"); return; }
+    if (state.launch_configured && !oldSecret) { toast("请输入原启动密码"); return; }
+    if (newSecret !== confirmSecret) { toast("两次输入的新密码不一致"); return; }
+    try {
+      const r = await api("POST", "/api/launch/set", { new_secret: newSecret, old_secret: oldSecret, remove: false });
+      $("launchNew").value = ""; $("launchNew2").value = ""; $("launchOld").value = "";
+      await loadState();
+      toast(r.message || "已保存启动密码");
+    } catch (e) {
+      reportError("保存失败", e);
+    }
+  } finally { exitEnter("saveLaunchSecret"); }
 }
 
 async function removeLaunchSecret() {
@@ -527,15 +748,11 @@ async function removeLaunchSecret() {
     const r = await api("POST", "/api/launch/set", { new_secret: "", old_secret: oldSecret, remove: true });
     $("launchOld").value = "";
     await loadState();
-    renderLaunchSection();
     toast(r.message || "已移除启动密码");
-  } catch (e) {
-    if (e.message !== "launch_locked") toast("移除失败：" + e.message, 3200);
-  }
+  } catch (e) { reportError("移除失败", e); }
 }
 
 // ---------- 本机远程桌面服务 ----------
-
 async function loadLocalRdp() {
   try {
     const s = await api("GET", "/api/local-rdp/status");
@@ -544,18 +761,18 @@ async function loadLocalRdp() {
     $("srvPort").value = String(s.port);
     $("srvListen").textContent = s.listening ? `端口 ${s.port} 正在监听` : `端口 ${s.port} 未监听`;
     $("srvElevTag").textContent = s.elevated ? "管理员" : "普通权限";
-    if (s.elevated) $("srvElevTag").setAttribute("variant", "success");
-    else $("srvElevTag").setAttribute("variant", "neutral");
-    // 平台相关文案：Windows（注册表/UAC/helper）vs Linux（xrdp.ini/systemd/ufw）
+    $("srvElevTag").setAttribute("variant", s.elevated ? "success" : "neutral");
     const isWin = s.platform !== "linux";
     $("srvElevHint").textContent = isWin
       ? "修改开关/端口时由独立提权 helper 执行（会弹一次 UAC）"
       : "修改开关/端口需 root 权限（xrdp 服务由 systemd 管理）";
     $("srvHint").textContent = isWin
       ? "只读状态不需要管理员权限；改端口按「先放行新端口 → 再改注册表 → 最后删旧规则」执行，任一步失败自动回滚。"
-      : "只读状态不需要 root；改端口按「ufw 先放行新端口 → 改 /etc/xrdp/xrdp.ini → 重启 xrdp 服务 → 删旧端口规则」执行，任一步失败自动回滚。";
+      : "只读状态不需要 root；改端口按「ufw 先放行新端口 → 改 /etc/xrdp/xrdp.ini → 重启 xrdp 服务并确认监听 → 删旧端口规则」执行，失败自动回滚。";
+    return s;
   } catch (e) {
-    if (e.message !== "launch_locked") $("srvHint").textContent = "读取失败：" + e.message;
+    if (e.code !== "launch_locked") $("srvHint").textContent = "读取失败：" + e.message;
+    return null;
   }
 }
 
@@ -563,20 +780,18 @@ async function setLocalRdpEnabled(enabled) {
   try {
     await api("POST", "/api/local-rdp/enabled", { enabled });
     toast(enabled ? "已启用远程桌面" : "已禁用远程桌面");
+    await waitLocalRdp(Number($("srvPort").value), enabled);
   } catch (e) {
-    if (e.message !== "launch_locked") toast("操作失败：" + e.message, 3600);
+    reportError("操作失败", e);
   }
-  // 启停服务后等状态收敛（最多 ~8s）
-  await waitLocalRdp(Number($("srvPort").value), enabled);
+  await loadLocalRdp();
 }
 
 async function waitLocalRdp(port, wantListening, timeoutMs = 8000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
-    await loadLocalRdp();
-    const cur = Number($("srvPort").value);
-    const listening = $("srvListen").textContent.includes("正在监听");
-    if (cur === port && listening === wantListening) return true;
+    const s = await loadLocalRdp();
+    if (s && s.port === port && s.listening === wantListening) return true;
     await new Promise((r) => setTimeout(r, 400));
   }
   await loadLocalRdp();
@@ -584,52 +799,82 @@ async function waitLocalRdp(port, wantListening, timeoutMs = 8000) {
 }
 
 async function setLocalRdpPort() {
-  const port = Number($("srvPort").value);
-  if (!port || port < 1 || port > 65535) { toast("端口范围必须在 1 到 65535 之间"); return; }
+  const port = Number(String($("srvPort").value).trim());
+  if (!port || port < 1 || port > 65535 || !Number.isInteger(port)) { toast("端口范围必须在 1 到 65535 之间"); return; }
   let failed = false;
   try {
     await api("POST", "/api/local-rdp/port", { port });
     toast(`端口已改为 ${port}`);
   } catch (e) {
     failed = true;
-    if (e.message !== "launch_locked") toastErr("改端口失败：" + e.message, 4000);
+    reportError("改端口失败", e);
   }
-  // xrdp restart / 服务切换有 1~2s 延迟：等到监听状态与端口一致再落定
-  const ok = await waitLocalRdp(port, true);
-  if (!ok && !failed) toastErr(`端口已写入，但 ${port} 尚未监听（服务可能还在重启）`, 3200);
+  const s = await loadLocalRdp();
+  const ok = failed ? (s && s.port === port) : await waitLocalRdp(port, true);
+  if (s && !s.listening && !failed) {
+    // 服务被停用时改端口成功但端口未监听属于正常态，不报错
+  } else if (!ok && !failed) {
+    toastErr(`端口已写入，但 ${port} 尚未监听（服务可能还在重启）`, 3600);
+  }
 }
 
-// ---------- 事件绑定 ----------
-
+// ---------- 分组覆盖 ----------
 async function openGroup(group) {
-  currentGroup = group;
-  $("gName").value = group;
-  $("gResolution").value = ""; $("gCbEnable").checked = false; $("gCb").checked = false;
+  const g = (group || "").trim();
+  if (!g) { toast("请先选择有分组的连接或筛选分组"); return; }
+  currentGroup = g;
+  $("gName").value = g;
+  $("gResolution").value = "";
+  $("gResEnable").checked = false;
+  $("gCbEnable").checked = false; $("gCb").checked = false;
+  $("gDrvEnable").checked = false; $("gDrv").checked = false;
+  $("gDlEnable").checked = false; $("gDriveLetter").value = "";
   try {
-    const o = await api("GET", `/api/groups/${encodeURIComponent(group)}`);
+    const o = await api("GET", `/api/groups/${encodeURIComponent(g)}`);
     if (o) {
-      $("gResolution").value = o.resolution || "";
+      if (o.resolution) { $("gResEnable").checked = true; $("gResolution").value = o.resolution; }
       if (o.redirect_clipboard !== null && o.redirect_clipboard !== undefined) {
         $("gCbEnable").checked = true; $("gCb").checked = !!o.redirect_clipboard;
       }
+      if (o.redirect_local_drive !== null && o.redirect_local_drive !== undefined) {
+        $("gDrvEnable").checked = true; $("gDrv").checked = !!o.redirect_local_drive;
+      }
+      if (o.local_drive_letter) { $("gDlEnable").checked = true; $("gDriveLetter").value = o.local_drive_letter; }
     }
-  } catch { /* 无覆盖 */ }
+  } catch (e) {
+    if (e.code === "launch_locked") return;
+  }
   dlgShow("dlgGroup");
 }
 
-async function saveGroup() {
+async function saveGroup(clearAll = false) {
   const o = {};
-  const res = $("gResolution").value.trim();
-  if (res) o.resolution = res;
-  if ($("gCbEnable").checked) o.redirect_clipboard = $("gCb").checked;
+  if (!clearAll) {
+    if ($("gResEnable").checked) {
+      const res = $("gResolution").value.trim();
+      if (!res) { toast("勾选覆盖分辨率后请填写分辨率或「全屏」"); return; }
+      o.resolution = res;
+    }
+    if ($("gCbEnable").checked) o.redirect_clipboard = !!$("gCb").checked;
+    if ($("gDrvEnable").checked) o.redirect_local_drive = !!$("gDrv").checked;
+    if ($("gDlEnable").checked) {
+      const dl = $("gDriveLetter").value.trim();
+      if (!dl) { toast("勾选覆盖盘符后请填写盘符或 *"); return; }
+      o.local_drive_letter = dl;
+    }
+  }
   try {
     await api("PUT", `/api/groups/${encodeURIComponent(currentGroup)}`, o);
-    dlgHide("dlgGroup"); toast("分组设置已保存");
-  } catch (e) { toast("保存失败：" + e.message); }
+    dlgHide("dlgGroup");
+    await loadOverrideGroups();
+    renderGroups();
+    renderRows();
+    toast(clearAll || Object.keys(o).length === 0 ? "已清除该组覆盖" : "分组设置已保存");
+  } catch (e) { reportError("保存失败", e); }
 }
 
+// ---------- 事件绑定 ----------
 function bindEvents() {
-  // 导航
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".nav-item").forEach((b) => b.removeAttribute("aria-current"));
@@ -640,12 +885,13 @@ function bindEvents() {
       $("btnNew").hidden = page !== "connections";
       $("btnScan").hidden = page !== "connections";
       $("btnBatchConnect").hidden = page !== "connections";
-      if (page === "settings") { loadSettings().then(() => { renderLaunchSection(); renderMasterSection(); }); }
+      if (page === "settings") {
+        loadSettings().then(() => { renderLaunchSection(); renderMasterSection(); }).catch((e) => reportError("读取设置失败", e));
+      }
       if (page === "server") loadLocalRdp();
     });
   });
 
-  // 设置页页签
   document.querySelectorAll("#setTabs .tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
@@ -658,7 +904,12 @@ function bindEvents() {
   });
   $("setResolutionPreset").addEventListener("sl-change", (e) => {
     const v = e.target.value || "";
-    if (v) $("setResolution").value = v === "全屏" ? "" : v;
+    if (v) $("setResolution").value = v; // 选「全屏」就写入字面量「全屏」，与自定义 1920*1080 区分
+  });
+  // 手动改输入框时同步预设下拉选中态
+  $("setResolution").addEventListener("sl-input", () => {
+    const v = $("setResolution").value.trim();
+    $("setResolutionPreset").value = RESOLUTION_PRESETS.includes(v) ? v : "";
   });
   $("btnMasterSave").addEventListener("click", saveMaster);
   $("btnMasterRemove").addEventListener("click", removeMaster);
@@ -668,21 +919,35 @@ function bindEvents() {
   $("backupFile").addEventListener("change", async (ev) => {
     const f = ev.target.files && ev.target.files[0];
     await importBackup(f);
-    ev.target.value = ""; // 允许重复选同一个文件
+    ev.target.value = "";
+  });
+
+  $("pickAll").addEventListener("change", (ev) => {
+    const vis = visibleConnections();
+    if (ev.target.checked) vis.forEach((c) => selectedIds.add(c.id));
+    else vis.forEach((c) => selectedIds.delete(c.id));
+    renderRows();
   });
   $("rows").addEventListener("change", (ev) => {
-    if (ev.target.classList.contains("row-pick")) {
+    if (ev.target.classList && ev.target.classList.contains("row-pick")) {
+      const id = Number(ev.target.dataset.pick);
+      if (ev.target.checked) selectedIds.add(id);
+      else selectedIds.delete(id);
       const tr = ev.target.closest("tr[data-id]");
       if (tr) tr.classList.toggle("sel", ev.target.checked);
+      updatePickAll(visibleConnections());
     }
   });
+
   $("btnNew").addEventListener("click", openNew);
   $("btnSave").addEventListener("click", saveEdit);
   $("btnCancel").addEventListener("click", () => dlgHide("dlgEdit"));
   $("btnScan").addEventListener("click", scan);
-  $("btnUnlock").addEventListener("click", () => dlgShow("dlgUnlock"));
+  $("btnUnlock").addEventListener("click", () => { $("mPass").value = ""; dlgShow("dlgUnlock"); });
   $("btnGateOk").addEventListener("click", submitGate);
-  $("gateSecret").addEventListener("keydown", (e) => { if (e.key === "Enter") submitGate(); });
+  $("gateSecret").addEventListener("keydown", (e) => { if (e.key === "Enter" && !$("btnGateOk").disabled) submitGate(); });
+  $("fHost").addEventListener("keydown", (e) => { if (e.key === "Enter") saveEdit(); });
+  $("mPass").addEventListener("keydown", (e) => { if (e.key === "Enter") unlock(); });
   $("btnLaunchSave").addEventListener("click", saveLaunchSecret);
   $("btnLaunchRemove").addEventListener("click", removeLaunchSecret);
   $("srvEnabled").addEventListener("sl-change", (e) => setLocalRdpEnabled(!!e.target.checked));
@@ -691,19 +956,28 @@ function bindEvents() {
   $("btnLock").addEventListener("click", lock);
   $("btnUnlockOk").addEventListener("click", unlock);
   $("btnUnlockCancel").addEventListener("click", () => dlgHide("dlgUnlock"));
-  $("btnGroupSave").addEventListener("click", saveGroup);
+  $("btnGroupSave").addEventListener("click", () => saveGroup(false));
+  $("btnGroupClear").addEventListener("click", () => saveGroup(true));
   $("btnGroupCancel").addEventListener("click", () => dlgHide("dlgGroup"));
+  $("btnGroupOverride").addEventListener("click", () => {
+    const g = $("groupFilter").value || "";
+    if (!g) { toast("请先在左侧分组下拉选择一个分组"); return; }
+    openGroup(g);
+  });
+  $("gCb").addEventListener("sl-change", () => { $("gCbText").textContent = $("gCb").checked ? "开" : "关"; });
+
   $("btnSaveSettings").addEventListener("click", async () => {
     try {
       await api("PUT", "/api/settings", collectSettings());
-      await loadSettings(); toast("设置已保存");
-    } catch (e) { toast("保存失败：" + e.message, 3200); }
+      await loadSettings();
+      await loadConnections(); // sort_mode 可能变化，立即刷新列表顺序与拖拽可用性
+      toast("设置已保存");
+    } catch (e) { reportError("保存失败", e); }
   });
 
   $("filter").addEventListener("input", renderRows);
   $("groupFilter").addEventListener("sl-change", renderRows);
 
-  // 表格内的按钮（事件委托）
   $("rows").addEventListener("click", (ev) => {
     const tr = ev.target.closest("tr[data-id]");
     if (!tr) return;
@@ -720,10 +994,19 @@ function bindEvents() {
       case "group": if (c && c.group_name) openGroup(c.group_name); else toast("该连接未分组"); break;
     }
   });
+
+  // 双击行直接连接（忽略按钮/复选框/拖拽柄上的双击）
+  $("rows").addEventListener("dblclick", (ev) => {
+    if (ev.target.closest("button, sl-button, sl-dropdown, input, .drag-handle, .pick")) return;
+    const tr = ev.target.closest("tr[data-id]");
+    if (tr) connectConn(Number(tr.dataset.id));
+  });
+
+  // 门禁弹窗不可手动关闭（Esc / 右上角关闭按钮拦截）
+  $("dlgLaunchGate").addEventListener("sl-request-close", (e) => e.preventDefault());
 }
 
 // ---------- 启动 ----------
-
 (async function main() {
   await waitComponents();
   bindEvents();
@@ -734,16 +1017,14 @@ function bindEvents() {
   }
   try {
     await loadState();
-    renderLaunchSection();
-    renderMasterSection();
     if (!state.launch_unlocked) {
-      // 门禁关闭：弹启动密码框，不加载业务数据（业务接口也会 423）
       showGate();
       return;
     }
     await loadSettings();
+    await loadOverrideGroups();
     await loadConnections();
   } catch (e) {
-    toast("初始化失败：" + e.message, 4000);
+    reportError("初始化失败", e);
   }
 })();

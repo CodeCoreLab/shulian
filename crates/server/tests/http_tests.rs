@@ -34,6 +34,7 @@ fn state(token: &str) -> Arc<AppState> {
         token: token.to_string(),
         launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
+        on_settings_changed: None,
     })
 }
 

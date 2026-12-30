@@ -1,6 +1,6 @@
 //! 集成测试：老库打开、CRUD 往返、分组覆盖、导入拒绝非 SQLite 文件。
 
-use shulian_core::db::{backup_import, Database, keys};
+use shulian_core::db::{Database, keys};
 use shulian_core::model::{ConnectionItem, GroupOptions};
 
 fn temp_path(name: &str) -> std::path::PathBuf {
@@ -84,9 +84,11 @@ fn backup_export_then_import_roundtrip() {
     assert!(out.exists());
 
     let restored = temp_path("backup-restored");
-    backup_import(&out, &restored).unwrap();
-    let db2 = Database::open(&restored).unwrap();
-    assert_eq!(db2.load_all().unwrap()[0].host, "rdp.example");
+    {
+        let mut db2 = Database::open(&restored).unwrap();
+        db2.replace_from_backup(&out).unwrap();
+        assert_eq!(db2.load_all().unwrap()[0].host, "rdp.example");
+    }
 
     for f in [p, out, restored] {
         let _ = std::fs::remove_file(&f);
@@ -98,7 +100,8 @@ fn import_rejects_non_sqlite_file() {
     let dst = temp_path("import-dst");
     let bad = temp_path("badfile");
     std::fs::write(&bad, b"not a sqlite file at all").unwrap();
-    assert!(backup_import(&bad, &dst).is_err());
+    let mut db = Database::open(&dst).unwrap();
+    assert!(db.replace_from_backup(&bad).is_err());
     let _ = std::fs::remove_file(&dst);
     let _ = std::fs::remove_file(&bad);
 }

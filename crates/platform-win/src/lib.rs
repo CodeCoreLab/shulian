@@ -203,7 +203,7 @@ mod launcher_tests {
         assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
         let text: String = String::from_utf16_lossy(
             &bytes[2..]
-                .chunks_exact(2)
+                .chunks(2)
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect::<Vec<u16>>(),
         );

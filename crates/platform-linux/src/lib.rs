@@ -22,7 +22,8 @@ pub fn protector() -> Box<dyn LocalProtector + Send + Sync> {
     Box::new(AesLocalProtector::new(&local::machine_id_or_fallback(), PREFIX_LOCAL))
 }
 
-/// Linux 无系统凭据存储（xfreerdp 密码走 stdin），「修复凭证」为空操作。
+/// Linux 不往系统凭据存储写密码（xfreerdp 密码走 stdin），「修复凭证」返回 false = 无凭证被清理，
+/// 不假报「已清理成功」。
 pub fn clear_credential(_host: &str) -> bool {
-    true
+    false
 }

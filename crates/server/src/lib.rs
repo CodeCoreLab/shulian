@@ -29,32 +29,65 @@ pub struct AppState {
     pub launcher: Arc<dyn RdpLauncher>,
     /// 本机远程桌面服务管理（Windows：只读走注册表，写走 helper + UAC）。
     pub admin: Arc<dyn LocalServerAdmin>,
+    /// 设置保存/备份导入成功后的可选回调（Tauri 壳据此即时应用置顶/托盘/自启行为，无需重启）。
+    pub on_settings_changed: Option<SettingsChangeHook>,
+}
+
+impl AppState {
+    fn notify_settings_changed(&self, s: &AppSettings) {
+        if let Some(cb) = &self.on_settings_changed {
+            cb(s);
+        }
+    }
 }
 
 pub type Shared = Arc<AppState>;
 
-#[derive(Debug, Serialize)]
+/// 设置变更回调类型（窗口行为实时同步给桌面壳）。
+pub type SettingsChangeHook = Arc<dyn Fn(&AppSettings) + Send + Sync>;
+
+#[derive(Debug)]
 pub struct ApiError {
     pub error: String,
+    pub status: StatusCode,
+    pub code: Option<&'static str>,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, msg: impl Into<String>) -> Self {
+        Self { error: msg.into(), status, code: None }
+    }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (StatusCode::BAD_REQUEST, Json(self)).into_response()
+        match self.code {
+            Some(c) => (self.status, Json(json!({ "error": self.error, "code": c }))).into_response(),
+            None => (self.status, Json(json!({ "error": self.error }))).into_response(),
+        }
     }
 }
 
 impl From<shulian_core::service::ServiceError> for ApiError {
     fn from(e: shulian_core::service::ServiceError) -> Self {
-        let msg = e.to_string();
-        let code = if msg.contains("不存在") {
-            StatusCode::NOT_FOUND
-        } else {
-            StatusCode::BAD_REQUEST
+        use shulian_core::service::ServiceError;
+        let status = match e {
+            ServiceError::NotFound(_) => StatusCode::NOT_FOUND,
+            ServiceError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            // 主密码未解锁 ≠ 启动密码门禁（后者用 423 弹门禁框）；用 409 + master_locked 区分
+            ServiceError::Crypto(shulian_core::crypto::CryptoError::Locked) => StatusCode::CONFLICT,
+            ServiceError::Crypto(_) | ServiceError::Invalid(_) => StatusCode::BAD_REQUEST,
         };
-        // 统一走 400 之外的语义：不存在用 404（由 handler 显式构造）
-        let _ = code;
-        ApiError { error: msg }
+        // 数据库/底层内部错误不回显 SQL/路径细节，统一简明提示；业务与加密提示原样透出
+        let msg = match (&status, &e) {
+            (s, _) if *s == StatusCode::INTERNAL_SERVER_ERROR => "数据库操作失败，请检查数据库文件与磁盘空间".to_string(),
+            _ => e.to_string(),
+        };
+        let code = match e {
+            ServiceError::Crypto(shulian_core::crypto::CryptoError::Locked) => Some("master_locked"),
+            _ => None,
+        };
+        ApiError { error: msg, status, code }
     }
 }
 
@@ -78,11 +111,19 @@ fn require_token(state: &Shared, headers: &HeaderMap) -> Result<(), Response> {
 /// 鉴权 + 启动密码门禁。
 /// 顺序：先校验会话令牌（否则 401）；再查启动密码门禁（未通过 → 423）。
 /// 门禁只放行 `/api/state`、`/api/launch/*`（白名单），其余业务路由全部拦截。
+fn lock_repo(st: &Shared) -> Result<std::sync::MutexGuard<'_, Repo>, Response> {
+    st.repo
+        .lock()
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "服务内部状态锁异常，请重启服务"))
+}
+
 fn guard(state: &Shared, headers: &HeaderMap) -> Result<(), Response> {
     require_token(state, headers)?;
     let open = {
-        let repo = state.repo.lock().unwrap();
-        repo.launch_gate_open()
+        match state.repo.lock() {
+            Ok(repo) => repo.launch_gate_open(),
+            Err(_) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, "服务内部状态锁异常，请重启服务")),
+        }
     };
     if open {
         Ok(())
@@ -186,11 +227,13 @@ async fn get_state(State(st): State<Shared>, h: HeaderMap) -> Response {
     if let Err(resp) = require_token(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+    let gate_open = repo.launch_gate_open();
+    let count = if gate_open { repo.list_connections().map(|v| v.len()).unwrap_or(0) } else { 0 };
     Json(StateResp {
         master_configured: repo.is_master_configured(),
         unlocked: repo.has_master_key(),
-        count: repo.list_connections().map(|v| v.len()).unwrap_or(0),
+        count,
         version: env!("CARGO_PKG_VERSION"),
         launch_configured: repo.launch_secret_configured(),
         launch_unlocked: repo.launch_gate_open(),
@@ -229,7 +272,7 @@ async fn launch_unlock(
     if let Err(resp) = require_token(&st, &h) {
         return resp;
     }
-    let mut repo = st.repo.lock().unwrap();
+    let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     use shulian_core::service_launch::LaunchUnlock;
     match repo.unlock_launch(&body.secret, now_unix()) {
         LaunchUnlock::Ok | LaunchUnlock::NotConfigured => Json(json!({"ok": true})).into_response(),
@@ -265,7 +308,7 @@ async fn launch_set(
     if let Err(resp) = require_token(&st, &h) {
         return resp;
     }
-    let mut repo = st.repo.lock().unwrap();
+    let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     let r = if body.remove {
         repo.remove_launch_secret(&body.old_secret).map(|_| "已移除启动密码")
     } else {
@@ -291,7 +334,7 @@ async fn unlock(State(st): State<Shared>, h: HeaderMap, Json(body): Json<UnlockR
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let mut repo = st.repo.lock().unwrap();
+    let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     let ok = repo.unlock_master(&body.pw);
     if ok {
         Json(json!({"ok": true})).into_response()
@@ -304,16 +347,16 @@ async fn lock(State(st): State<Shared>, h: HeaderMap) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let mut repo = st.repo.lock().unwrap();
-    repo.lock();
-    Json(json!({"ok": true})).into_response()
+    let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+    repo.lock_all();
+    Json(json!({"ok": true, "launch_unlocked": repo.launch_gate_open()})).into_response()
 }
 
 async fn list_connections(State(st): State<Shared>, h: HeaderMap) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.list_connections() {
         Ok(list) => {
             let views: Vec<ConnectionView> = list.iter().map(ConnectionView::from).collect();
@@ -331,7 +374,7 @@ async fn create_connection(
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.create_connection(&ConnectionForm::from(dto)) {
         Ok(item) => (StatusCode::CREATED, Json(ConnectionView::from(&item))).into_response(),
         Err(e) => ApiError::from(e).into_response(),
@@ -347,7 +390,7 @@ async fn update_connection(
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.update_connection(id, &ConnectionForm::from(dto)) {
         Ok(item) => Json(ConnectionView::from(&item)).into_response(),
         Err(e) => ApiError::from(e).into_response(),
@@ -358,7 +401,7 @@ async fn delete_connection(State(st): State<Shared>, h: HeaderMap, Path(id): Pat
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.delete_connection(id) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => ApiError::from(e).into_response(),
@@ -374,7 +417,7 @@ async fn reorder(State(st): State<Shared>, h: HeaderMap, Json(body): Json<Reorde
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.reorder(&body.ids) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => ApiError::from(e).into_response(),
@@ -399,7 +442,7 @@ async fn probe(State(st): State<Shared>, h: HeaderMap, Json(body): Json<ProbeReq
         return resp;
     }
     let targets: Vec<(i64, String, i32)> = {
-        let repo = st.repo.lock().unwrap();
+        let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
         match repo.list_connections() {
             Ok(list) => list
                 .into_iter()
@@ -490,7 +533,7 @@ async fn get_settings(State(st): State<Shared>, h: HeaderMap) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     Json(SettingsResp {
         defaults: read_settings(&repo),
         resolution_presets: &shulian_core::settings::RESOLUTION_PRESETS,
@@ -524,19 +567,50 @@ struct PutSettingsReq {
     #[serde(default)]
     topmost: Option<bool>,
     #[serde(default)]
-    advanced: Option<shulian_core::rdp::AdvancedOptions>,
+    advanced: Option<Value>,
+}
+
+/// 把 camelCase / snake_case 的 advanced 键映射到 PascalCase（前端与 C# 用 PascalCase）。
+fn canonical_advanced_key(k: &str) -> &str {
+    const MAP: &[(&str, &str)] = &[
+        ("is_preset", "IsPreset"), ("IsPreset", "IsPreset"), ("isPreset", "IsPreset"),
+        ("use_multi_mon", "UseMultiMon"), ("useMultiMon", "UseMultiMon"), ("UseMultiMon", "UseMultiMon"),
+        ("color_depth", "ColorDepth"), ("colorDepth", "ColorDepth"), ("ColorDepth", "ColorDepth"),
+        ("show_connection_bar", "ShowConnectionBar"), ("showConnectionBar", "ShowConnectionBar"), ("ShowConnectionBar", "ShowConnectionBar"),
+        ("audio_mode", "AudioMode"), ("audioMode", "AudioMode"), ("AudioMode", "AudioMode"),
+        ("keyboard_hook", "KeyboardHook"), ("keyboardHook", "KeyboardHook"), ("KeyboardHook", "KeyboardHook"),
+        ("redirect_printers", "RedirectPrinters"), ("redirectPrinters", "RedirectPrinters"), ("RedirectPrinters", "RedirectPrinters"),
+        ("disable_wallpaper", "DisableWallpaper"), ("disableWallpaper", "DisableWallpaper"), ("DisableWallpaper", "DisableWallpaper"),
+        ("allow_font_smoothing", "AllowFontSmoothing"), ("allowFontSmoothing", "AllowFontSmoothing"), ("AllowFontSmoothing", "AllowFontSmoothing"),
+        ("allow_desktop_composition", "AllowDesktopComposition"), ("allowDesktopComposition", "AllowDesktopComposition"), ("AllowDesktopComposition", "AllowDesktopComposition"),
+        ("disable_full_window_drag", "DisableFullWindowDrag"), ("disableFullWindowDrag", "DisableFullWindowDrag"), ("DisableFullWindowDrag", "DisableFullWindowDrag"),
+        ("disable_menu_anims", "DisableMenuAnims"), ("disableMenuAnims", "DisableMenuAnims"), ("DisableMenuAnims", "DisableMenuAnims"),
+        ("disable_themes", "DisableThemes"), ("disableThemes", "DisableThemes"), ("DisableThemes", "DisableThemes"),
+        ("bitmap_cache_persist", "BitmapCachePersist"), ("bitmapCachePersist", "BitmapCachePersist"), ("BitmapCachePersist", "BitmapCachePersist"),
+        ("auto_reconnect", "AutoReconnect"), ("autoReconnect", "AutoReconnect"), ("AutoReconnect", "AutoReconnect"),
+        ("auth_level", "AuthLevel"), ("authLevel", "AuthLevel"), ("AuthLevel", "AuthLevel"),
+        ("connection_type", "ConnectionType"), ("connectionType", "ConnectionType"), ("ConnectionType", "ConnectionType"),
+        ("use_web_auth", "UseWebAuth"), ("useWebAuth", "UseWebAuth"), ("UseWebAuth", "UseWebAuth"),
+    ];
+    MAP.iter().find(|(from, _)| *from == k).map(|(_, to)| *to).unwrap_or(k)
 }
 
 async fn put_settings(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PutSettingsReq>) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     let mut s = AppSettings::load(&repo.db);
-    if let Some(v) = b.resolution { s.resolution = v; }
+    if let Some(v) = b.resolution {
+        match shulian_core::settings::normalize_resolution(&v) {
+            Ok(norm) => s.resolution = norm,
+            Err(m) => return err(StatusCode::BAD_REQUEST, m),
+        }
+    }
     if let Some(v) = b.redirect_drive { s.redirect_drive = v; }
     if let Some(v) = b.local_drive_letter {
-        s.local_drive_letter = if v.trim().is_empty() { "*".into() } else { v };
+        let t = v.trim();
+        s.local_drive_letter = if t.is_empty() || t == "全部盘符" { "*".into() } else { t.to_string() };
     }
     if let Some(v) = b.force_console { s.force_console = v; }
     if let Some(v) = b.redirect_clipboard { s.redirect_clipboard = v; }
@@ -546,12 +620,44 @@ async fn put_settings(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PutS
     if let Some(v) = b.minimize_to_tray { s.minimize_to_tray = v; }
     if let Some(v) = b.esc_to_tray { s.esc_to_tray = v; }
     if let Some(v) = b.topmost { s.topmost = v; }
-    if let Some(v) = b.advanced { s.advanced = v; }
+    if let Some(v) = b.advanced {
+        let mut cur = serde_json::to_value(&s.advanced).unwrap_or_else(|_| json!({}));
+        if !v.is_object() {
+            return err(StatusCode::BAD_REQUEST, "advanced 必须是对象");
+        }
+        if let (Some(obj), Some(cur_obj)) = (v.as_object(), cur.as_object_mut()) {
+            for (k, val) in obj {
+                // 兼容 camelCase 键名
+                let canonical = canonical_advanced_key(k);
+                cur_obj.insert(canonical.to_string(), val.clone());
+            }
+        }
+        match serde_json::from_value::<shulian_core::rdp::AdvancedOptions>(cur) {
+            Ok(adv) => s.advanced = adv,
+            Err(_) => return err(StatusCode::BAD_REQUEST, "advanced 字段类型不正确"),
+        }
+    }
     if let Err(m) = s.validate() {
         return err(StatusCode::BAD_REQUEST, m);
     }
+    let saved_snapshot = s.clone();
     match s.save(&repo.db) {
-        Ok(()) => Json(json!({"ok": true, "defaults": s})).into_response(),
+        Ok(()) => {
+            drop(repo);
+            st.notify_settings_changed(&saved_snapshot);
+            Json(json!({"ok": true, "defaults": s})).into_response()
+        }
+        Err(e) => ApiError::from(shulian_core::service::ServiceError::Db(e)).into_response(),
+    }
+}
+
+async fn list_group_names(State(st): State<Shared>, h: HeaderMap) -> Response {
+    if let Err(resp) = guard(&st, &h) {
+        return resp;
+    }
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+    match repo.db.group_override_names() {
+        Ok(names) => Json(names).into_response(),
         Err(e) => ApiError::from(shulian_core::service::ServiceError::Db(e)).into_response(),
     }
 }
@@ -560,7 +666,7 @@ async fn get_group(State(st): State<Shared>, h: HeaderMap, Path(name): Path<Stri
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     match repo.group_override(&name) {
         Ok(Some(o)) => Json(o).into_response(),
         Ok(None) => Json(Value::Null).into_response(),
@@ -577,20 +683,36 @@ async fn put_group(
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
-    match repo.set_group_override(&name, Some(&o)) {
+    if name.trim().is_empty() {
+        return err(StatusCode::BAD_REQUEST, "分组名不能为空");
+    }
+    if name.chars().count() > shulian_core::service::MAX_GROUP_LEN {
+        return err(StatusCode::BAD_REQUEST, "分组名超长");
+    }
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+    let mut opt = o.clone();
+    if let Some(res) = o.resolution.as_deref() {
+        if res.trim().is_empty() {
+            opt.resolution = None;
+        } else {
+            match shulian_core::settings::normalize_resolution(res) {
+                Ok(norm) => opt.resolution = Some(norm),
+                Err(m) => return err(StatusCode::BAD_REQUEST, m),
+            }
+        }
+    }
+    match repo.set_group_override(&name, Some(&opt)) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => ApiError::from(e).into_response(),
     }
 }
 
-/// 连接：解密凭据 → 合并分组/全局选项 → 交给平台后端拉起。
 async fn connect(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
     let (opt, host, port) = {
-        let repo = st.repo.lock().unwrap();
+        let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
         let (item, plain) = match repo.connection_credentials(id) {
             Ok(v) => v,
             Err(e) => return ApiError::from(e).into_response(),
@@ -609,7 +731,7 @@ async fn connect(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>) ->
     match res {
         Ok(Ok(())) => {
             // 原版语义：连接即视为成功发起，回写最后连接时间（「最近连接」列与排序立即生效）
-            let repo = st.repo.lock().unwrap();
+            let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
             let _ = repo.touch_last_connected(id, now_unix());
             Json(json!({"ok": true, "host": host, "port": port})).into_response()
         }
@@ -636,7 +758,7 @@ async fn batch_connect(State(st): State<Shared>, h: HeaderMap, Json(b): Json<Bat
     for id in b.ids {
         // 逐条：解密 → 合并选项 → 拉起；串行避免同主机凭据写入互相覆盖（原版同注释）
         let (opt, host, port) = {
-            let repo = st.repo.lock().unwrap();
+            let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
             match repo.connection_credentials(id) {
                 Ok((item, plain)) => {
                     let g = read_global(&repo);
@@ -651,7 +773,8 @@ async fn batch_connect(State(st): State<Shared>, h: HeaderMap, Json(b): Json<Bat
                     )
                 }
                 Err(e) => {
-                    results.push(json!({"id": id, "ok": false, "error": e.to_string()}));
+                    let master_locked = matches!(e, shulian_core::service::ServiceError::Crypto(shulian_core::crypto::CryptoError::Locked));
+                    results.push(json!({"id": id, "ok": false, "error": e.to_string(), "code": if master_locked { "master_locked" } else { "launch_failed" }}));
                     continue;
                 }
             }
@@ -660,7 +783,7 @@ async fn batch_connect(State(st): State<Shared>, h: HeaderMap, Json(b): Json<Bat
         let res = tokio::task::spawn_blocking(move || launcher.launch(&opt)).await;
         match res {
             Ok(Ok(())) => {
-                let repo = st.repo.lock().unwrap();
+                let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
                 let _ = repo.touch_last_connected(id, now_unix());
                 results.push(json!({"id": id, "ok": true, "host": host, "port": port}));
             }
@@ -688,10 +811,15 @@ async fn repair_credential(State(st): State<Shared>, h: HeaderMap, Json(b): Json
     if host.is_empty() {
         return err(StatusCode::BAD_REQUEST, "请先选择或输入主机。");
     }
-    let repo = st.repo.lock().unwrap();
-    let cleared = repo.repair_credential(&host);
-    Json(json!({"ok": true, "cleared": cleared, "message": format!("已清理 {host} 的旧凭证，下次连接时会重新保存。")}))
-        .into_response()
+    let cleared = {
+        let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+        repo.repair_credential(&host)
+    };
+    if cleared {
+        Json(json!({"ok": true, "cleared": true, "message": format!("已清理 {host} 的旧凭证，下次连接时会重新保存。")})).into_response()
+    } else {
+        Json(json!({"ok": false, "cleared": false, "message": format!("{host} 未找到已保存的旧凭证（或删除失败），无需清理。")})).into_response()
+    }
 }
 
 // ---- 主密码（设置 / 修改 / 移除；对齐原版 MasterPasswordWindow 语义）----
@@ -708,10 +836,13 @@ async fn master_set(State(st): State<Shared>, h: HeaderMap, Json(b): Json<Master
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let mut repo = st.repo.lock().unwrap();
+    let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     // 原版护栏：已配置且本会话未解锁时，必须先用旧主密码解锁
     if repo.is_master_configured() && !repo.has_master_key() && !repo.unlock_master(&b.old_pw) {
         return err(StatusCode::BAD_REQUEST, "原主密码不正确。");
+    }
+    if b.new_pw.chars().count() > shulian_core::service::MAX_PASSWORD_LEN {
+        return err(StatusCode::BAD_REQUEST, "主密码超长");
     }
     if b.new_pw.is_empty() {
         return match repo.remove_master_secret() {
@@ -730,7 +861,7 @@ async fn export_rdp(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>)
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let repo = st.repo.lock().unwrap();
+    let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
     let (item, plain) = match repo.connection_credentials(id) {
         Ok(v) => v,
         Err(e) => return ApiError::from(e).into_response(),
@@ -742,9 +873,21 @@ async fn export_rdp(State(st): State<Shared>, h: HeaderMap, Path(id): Path<i64>)
         &item.host, item.port, &item.user_name, &plain, &defaults, group.as_ref(),
     );
     let content = rdp::build_rdp_content(&opt);
+    // HTTP 响应保持 UTF-8 文本（API 与前端 fetch 直接消费）；
+    // 前端下载落盘时编码为 UTF-16LE(BOM)，与 mstsc 双击打开的原生格式一致（中文用户名不乱码）。
+    let safe_host: String = item
+        .host
+        .chars()
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n') { '_' } else { c })
+        .collect();
+    let fname = format!("{safe_host}_{}.rdp", item.port);
     (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{fname}\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
         content,
     )
         .into_response()
@@ -794,7 +937,7 @@ async fn local_rdp_enabled(
 
 #[derive(Debug, Deserialize)]
 struct LocalPortReq {
-    port: u16,
+    port: i64,
 }
 
 async fn local_rdp_port(
@@ -805,11 +948,12 @@ async fn local_rdp_port(
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    if b.port == 0 {
+    if !(1..=65535).contains(&b.port) {
         return err(StatusCode::BAD_REQUEST, "端口范围必须在 1 到 65535 之间。");
     }
     let admin = st.admin.clone();
-    match tokio::task::spawn_blocking(move || admin.set_port(b.port)).await {
+    let port = b.port as u16;
+    match tokio::task::spawn_blocking(move || admin.set_port(port)).await {
         Ok(Ok(())) => Json(json!({"ok": true})).into_response(),
         Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, e.to_string()),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -824,20 +968,23 @@ async fn backup_export(State(st): State<Shared>, h: HeaderMap) -> Response {
     if let Err(resp) = guard(&st, &h) {
         return resp;
     }
-    let db_path = {
-        let repo = st.repo.lock().unwrap();
-        repo.db.path().to_path_buf()
+    // 唯一临时文件名（pid + 纳秒 + 原子序号），避免并发导出互相覆盖/误删
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stamp = (nanos / 1_000_000_000) as u64;
+    let tmp = std::env::temp_dir().join(format!(
+        "shulian-export-{}-{nanos}.db",
+        std::process::id()
+    ));
+    // 在同一个锁内用当前 Repo 的数据库连接做 VACUUM INTO：拿到引擎内一致快照，含 WAL 中未 checkpoint 的数据
+    let res = {
+        let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+        shulian_core::db::backup_export_conn(&repo.db, &tmp)
     };
-    let stamp = {
-        // 文件名时间戳（UTC 简化为 Unix 秒，避免引入 chrono）
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        secs
-    };
-    let tmp = std::env::temp_dir().join(format!("shulian-export-{}-{stamp}.db", std::process::id()));
-    if let Err(e) = shulian_core::db::backup_export(&db_path, &tmp) {
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("导出失败: {e}"));
     }
     match std::fs::read(&tmp) {
@@ -848,10 +995,8 @@ async fn backup_export(State(st): State<Shared>, h: HeaderMap) -> Response {
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, "application/vnd.sqlite3".to_string()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{fname}\""),
-                    ),
+                    (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{fname}\"")),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
                 ],
                 bytes,
             )
@@ -883,29 +1028,58 @@ async fn backup_import(
         return err(StatusCode::BAD_REQUEST, "导入文件为空");
     }
     if body.len() > BACKUP_IMPORT_MAX {
-        return err(StatusCode::BAD_REQUEST, "导入文件过大（上限 32MB）");
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "导入文件过大（上限 32MB）");
     }
-    let tmp = std::env::temp_dir().join(format!("shulian-import-{}.db", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "shulian-import-{}-{nanos}.db",
+        std::process::id()
+    ));
     if let Err(e) = std::fs::write(&tmp, &body) {
+        let _ = std::fs::remove_file(&tmp);
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("写临时文件失败: {e}"));
     }
-    let mut repo = st.repo.lock().unwrap();
-    let res = repo.import_backup(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    drop(repo);
     drop(body);
+    let (res, status_json) = {
+        let mut repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+        match repo.import_backup(&tmp) {
+            Ok(n) => (
+                Ok(n),
+                json!({
+                    "master_configured": repo.is_master_configured(),
+                    "launch_configured": repo.launch_secret_configured(),
+                    "launch_unlocked": repo.launch_gate_open(),
+                    "unlocked": repo.has_master_key(),
+                }),
+            ),
+            Err(e) => (Err(e), json!({})),
+        }
+    };
+    let _ = std::fs::remove_file(&tmp);
     match res {
         Ok(n) => {
-            let repo = st.repo.lock().unwrap();
-            Json(json!({
+            let new_s = {
+                let repo = match lock_repo(&st) { Ok(r) => r, Err(resp) => return resp };
+                AppSettings::load(&repo.db)
+            };
+            st.notify_settings_changed(&new_s);
+            let mut out = json!({
                 "ok": true,
                 "count": n,
-                "master_configured": repo.is_master_configured(),
-                "launch_configured": repo.launch_secret_configured(),
-                "launch_unlocked": repo.launch_gate_open(),
                 "message": format!("已导入 {n} 条连接"),
-            }))
-            .into_response()
+            });
+            if let (Some(a), Some(b)) = (out.as_object_mut(), status_json.as_object()) {
+                for (k, v) in b {
+                    a.insert(k.clone(), v.clone());
+                }
+            }
+            Json(out).into_response()
+        }
+        Err(shulian_core::service::ServiceError::Db(db_e)) => {
+            err(StatusCode::BAD_REQUEST, format!("导入失败（原数据未改动）: {db_e}"))
         }
         Err(e) => err(StatusCode::BAD_REQUEST, format!("导入失败（原数据未改动）: {e}")),
     }
@@ -958,6 +1132,16 @@ async fn healthz() -> Response {
     (StatusCode::OK, "ok").into_response()
 }
 
+/// 安全响应头：禁 MIME 嗅探；禁被 iframe 嵌套（防点击劫持诱导改端口/删除连接）。
+async fn security_headers(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.entry("x-content-type-options").or_insert(axum::http::HeaderValue::from_static("nosniff"));
+    h.entry("x-frame-options").or_insert(axum::http::HeaderValue::from_static("DENY"));
+    h.entry("referrer-policy").or_insert(axum::http::HeaderValue::from_static("no-referrer"));
+    resp
+}
+
 pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/", get(index))
@@ -986,8 +1170,10 @@ pub fn router(state: Shared) -> Router {
             "/api/backup/import",
             post(backup_import).layer(DefaultBodyLimit::max(BACKUP_IMPORT_MAX)),
         )
+        .route("/api/groups", get(list_group_names))
         .route("/api/groups/{name}", get(get_group).put(put_group))
         .route("/assets/{*path}", get(asset))
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
 }
 

@@ -81,7 +81,7 @@ fn master_secret_reencrypts_all_and_blocks_when_locked() {
     assert!(r2.unlock_master("master-pw-1"));
     assert_eq!(r2.connection_credentials(a.id).unwrap().1, "pw-a");
     assert_eq!(r2.connection_credentials(b.id).unwrap().1, "pw-b");
-    assert!(r2.unlock_master("wrong-pw") == false);
+    assert!(!r2.unlock_master("wrong-pw"));
 
     // 移除主密码 → 回退 L1$
     let m = r2.remove_master_secret().unwrap();

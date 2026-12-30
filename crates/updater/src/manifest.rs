@@ -274,12 +274,12 @@ mod tests {
     fn manifest_validation_rules() {
         let (_, pk) = keypair();
         let cfg = cfg_with(&pk, "1.0.0");
-        assert_eq!(validate_manifest(&cfg, &manifest("1.0.1")).unwrap(), true);
-        assert_eq!(validate_manifest(&cfg, &manifest("1.0.0")).unwrap(), false);
+        assert!(validate_manifest(&cfg, &manifest("1.0.1")).unwrap());
+        assert!(!validate_manifest(&cfg, &manifest("1.0.0")).unwrap());
         // 版本回退 → 不升（Ok(false)）
         let mut older = manifest("0.9.9");
         older.tag = "v0.9.9".into();
-        assert_eq!(validate_manifest(&cfg, &older).unwrap(), false);
+        assert!(!validate_manifest(&cfg, &older).unwrap());
         // schema / tool_id / tag / asset 不匹配 → 拒
         let mut bad = manifest("1.0.1");
         bad.schema = 2;

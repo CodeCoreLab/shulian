@@ -228,7 +228,7 @@ impl ServerOps for WinServerOps {
     fn is_listening(&self, port: u16) -> bool {
         // GetTcpTable2：只看 LISTEN 状态行的本地端口（周端字节序）
         use windows::Win32::NetworkManagement::IpHelper::{
-            GetTcpTable2, MIB_TCPROW2, MIB_TCPTABLE2, MIB_TCP_STATE_LISTEN,
+            GetTcpTable2, MIB_TCPTABLE2, MIB_TCP_STATE_LISTEN,
         };
         let mut size: u32 = 0;
         unsafe {
@@ -248,7 +248,7 @@ impl ServerOps for WinServerOps {
             }
             let table = &*(buf.as_ptr() as *const MIB_TCPTABLE2);
             let count = table.dwNumEntries as usize;
-            let rows = std::slice::from_raw_parts(table.table.as_ptr() as *const MIB_TCPROW2, count);
+            let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
             rows.iter().any(|r| {
                 r.dwState == MIB_TCP_STATE_LISTEN.0 as u32
                     && u16::from_be(r.dwLocalPort as u16) == port

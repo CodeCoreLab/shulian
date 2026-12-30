@@ -68,6 +68,37 @@ fn parse_bool(raw: Option<String>, default: bool) -> bool {
     }
 }
 
+/// 规范化分辨率：去掉首尾空白；接受 `1920*1080`/`1920x1080`/`全屏`/空（=全屏，空串）。
+/// 非法值（非 11 预设且不能解析为正宽×高）返回 Err，避免静默把「打错字」变成全屏。
+pub fn normalize_resolution(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        // 空串沿用原版语义 = 回落默认 1920*1080；要全屏请用「全屏」
+        return Ok("1920*1080".into());
+    }
+    if t == "全屏" || RESOLUTION_PRESETS.contains(&t) {
+        return Ok(t.to_string());
+    }
+    let (w, h) = crate::rdp::parse_resolution(t);
+    match (w, h) {
+        (Some(_), Some(_)) => {
+            // 保留用户输入的分隔符形式（如 1920x1080），对齐原版「存原字符串、解析时再识别 * 或 x」
+            Ok(t.to_string())
+        }
+        _ => Err("分辨率格式不正确（应为 全屏 或 宽*高，如 1920*1080，宽高 200-16384）".into()),
+    }
+}
+
+fn is_valid_drive_letter(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    match bytes {
+        [c] => c.is_ascii_alphabetic(),
+        [c, b':'] | [c, b'/'] | [c, b'\\'] => c.is_ascii_alphabetic(),
+        [c, b':', b'\\'] => c.is_ascii_alphabetic(),
+        _ => false,
+    }
+}
+
 fn b(v: bool) -> &'static str {
     if v {
         "True"
@@ -83,11 +114,15 @@ impl AppSettings {
         let g = |k: &str| db.get_setting(k).ok().flatten();
         let mut s = Self {
             resolution: g(keys::OPTION_RESOLUTION)
-                .filter(|v| !v.trim().is_empty())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
                 .unwrap_or(d.resolution),
             redirect_drive: parse_bool(g(keys::OPTION_REDIRECT_DRIVE), d.redirect_drive),
             local_drive_letter: g(keys::OPTION_LOCAL_DRIVE_LETTER)
-                .filter(|v| !v.trim().is_empty())
+                .map(|v| {
+                    let t = v.trim();
+                    if t.is_empty() || t == "全部盘符" { "*".to_string() } else { t.to_string() }
+                })
                 .unwrap_or(d.local_drive_letter),
             force_console: parse_bool(g(keys::OPTION_FORCE_CONSOLE), d.force_console),
             redirect_clipboard: parse_bool(g(keys::OPTION_REDIRECT_CLIPBOARD), d.redirect_clipboard),
@@ -108,32 +143,57 @@ impl AppSettings {
         if s.sort_mode != "recent" {
             s.sort_mode = "manual".into();
         }
+        // 脏值归位：手改库或旧版 custom_display 含越界值时收敛到合法档，避免之后「改别的设置」被校验连带拒绝
+        if !matches!(s.advanced.color_depth, 15 | 16 | 24 | 32) {
+            s.advanced.color_depth = 32;
+        }
+        s.advanced.audio_mode = s.advanced.audio_mode.clamp(0, 2);
+        s.advanced.keyboard_hook = s.advanced.keyboard_hook.clamp(0, 2);
+        s.advanced.auth_level = s.advanced.auth_level.clamp(0, 2);
+        s.advanced.connection_type = s.advanced.connection_type.clamp(0, 7);
         s
     }
 
     /// 写全量设置（每个键都落库，与原版「改一项即持久化」的最终态一致）。
     pub fn save(&self, db: &Database) -> crate::db::Result<()> {
-        db.set_setting(keys::OPTION_RESOLUTION, &self.resolution)?;
-        db.set_setting(keys::OPTION_REDIRECT_DRIVE, b(self.redirect_drive))?;
-        db.set_setting(keys::OPTION_LOCAL_DRIVE_LETTER, &self.local_drive_letter)?;
-        db.set_setting(keys::OPTION_FORCE_CONSOLE, b(self.force_console))?;
-        db.set_setting(keys::OPTION_REDIRECT_CLIPBOARD, b(self.redirect_clipboard))?;
-        db.set_setting(keys::OPTION_SORT_MODE, &self.sort_mode)?;
-        db.set_setting(keys::OPTION_AUTO_START, b(self.auto_start))?;
-        db.set_setting(keys::OPTION_CLOSE_TO_TRAY, b(self.close_to_tray))?;
-        db.set_setting(keys::OPTION_MINIMIZE_TO_TRAY, b(self.minimize_to_tray))?;
-        db.set_setting(keys::OPTION_ESC_TO_TRAY, b(self.esc_to_tray))?;
-        db.set_setting(keys::OPTION_TOPMOST, b(self.topmost))?;
         let adv = serde_json::to_string(&self.advanced)
             .map_err(|e| crate::db::DbError::Invalid(e.to_string()))?;
-        db.set_setting(keys::OPTION_CUSTOM_DISPLAY, &adv)?;
-        Ok(())
+        // 事务内一次写完 12 个键：中途失败不会出现「写了一半的设置」。
+        db.with_transaction(|tx| {
+            let pairs = [
+                (keys::OPTION_RESOLUTION, self.resolution.clone()),
+                (keys::OPTION_REDIRECT_DRIVE, b(self.redirect_drive).to_string()),
+                (keys::OPTION_LOCAL_DRIVE_LETTER, self.local_drive_letter.clone()),
+                (keys::OPTION_FORCE_CONSOLE, b(self.force_console).to_string()),
+                (keys::OPTION_REDIRECT_CLIPBOARD, b(self.redirect_clipboard).to_string()),
+                (keys::OPTION_SORT_MODE, self.sort_mode.clone()),
+                (keys::OPTION_AUTO_START, b(self.auto_start).to_string()),
+                (keys::OPTION_CLOSE_TO_TRAY, b(self.close_to_tray).to_string()),
+                (keys::OPTION_MINIMIZE_TO_TRAY, b(self.minimize_to_tray).to_string()),
+                (keys::OPTION_ESC_TO_TRAY, b(self.esc_to_tray).to_string()),
+                (keys::OPTION_TOPMOST, b(self.topmost).to_string()),
+                (keys::OPTION_CUSTOM_DISPLAY, adv.clone()),
+            ];
+            for (k, v) in pairs {
+                tx.execute(
+                    "INSERT INTO Settings (Key, Value) VALUES (?1, ?2)
+                     ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value;",
+                    rusqlite::params![k, v],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// 校验枚举型字段（宽进严出：非法值拒绝，不写库）。
     pub fn validate(&self) -> Result<(), String> {
         if self.sort_mode != "manual" && self.sort_mode != "recent" {
             return Err("sort_mode 只能是 manual 或 recent".into());
+        }
+        normalize_resolution(&self.resolution)?;
+        let dl = self.local_drive_letter.trim();
+        if !dl.is_empty() && dl != "*" && dl != "全部盘符" && !is_valid_drive_letter(dl) {
+            return Err("共享盘符只能是 *、全部盘符、单字母（如 D）或盘符（如 D: / D:////）".into());
         }
         let a = &self.advanced;
         if !matches!(a.color_depth, 15 | 16 | 24 | 32) {
@@ -145,8 +205,8 @@ impl AppSettings {
         if !(0..=2).contains(&a.keyboard_hook) {
             return Err("键盘组合键模式只能是 0/1/2".into());
         }
-        if !(0..=3).contains(&a.auth_level) {
-            return Err("身份验证策略只能是 0/1/2/3".into());
+        if !(0..=2).contains(&a.auth_level) {
+            return Err("身份验证策略只能是 0/1/2".into());
         }
         if !(0..=7).contains(&a.connection_type) {
             return Err("连接速度只能是 0-7".into());

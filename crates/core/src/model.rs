@@ -48,13 +48,16 @@ impl Default for ConnectionItem {
 /// 分组级覆盖（只存差异，None = 继承全局）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // 原版 C# System.Text.Json 默认 PascalCase 序列化 GroupOptions，直接打开同一 data.db 必须读得懂。
+    // 读兼容 snake_case（本重构早期版本写入的）与 camelCase；写沿用 snake_case（UI/HTTP API 契约不变），
+    // 另保留原名键在 load_group_overrides 的 alias 处理见下方。
+    #[serde(default, alias = "Resolution", skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "RedirectClipboard", alias = "redirectClipboard", skip_serializing_if = "Option::is_none")]
     pub redirect_clipboard: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "RedirectLocalDrive", alias = "redirectLocalDrive", skip_serializing_if = "Option::is_none")]
     pub redirect_local_drive: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, alias = "LocalDriveLetter", alias = "localDriveLetter", skip_serializing_if = "Option::is_none")]
     pub local_drive_letter: Option<String>,
 }
 

@@ -196,3 +196,9 @@ sl-dialog::part(title) { font-weight: 700; }
 /* 批量连接勾选列 */
 td.pick { width: 26px; text-align: center; }
 tr.sel { background: var(--sl-accent-soft-bg); }
+
+.pane-title { margin: 0 0 4px; font-size: 14px; }
+#toast { transition: background-color .15s ease; }
+tr.sel td { background: var(--sl-accent-soft-bg); }
+#pickAll { cursor: pointer; margin: 0; vertical-align: middle; }
+.row-pick { cursor: pointer; margin: 0; vertical-align: middle; }

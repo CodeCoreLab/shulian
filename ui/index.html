@@ -56,28 +56,30 @@
     <section class="content" id="page-connections">
       <div class="toolbar">
         <sl-input id="filter" size="small" placeholder="筛选主机 / 用户 / 备注" clearable style="width:260px"></sl-input>
-        <sl-select id="groupFilter" size="small" placeholder="全部分组" clearable style="width:150px"></sl-select>
+        <sl-select id="groupFilter" size="small" placeholder="全部分组" clearable style="width:170px"></sl-select>
+        <sl-button size="small" id="btnGroupOverride" title="为当前筛选分组配置覆盖">分组覆盖…</sl-button>
         <span class="push"></span>
+        <span class="meta" id="selInfo"></span>
         <span class="meta" id="scanInfo"></span>
       </div>
       <div class="card" style="padding:4px 6px">
         <table class="conn">
           <thead>
             <tr>
-              <th style="width:26px"></th>
+              <th style="width:28px"><input type="checkbox" id="pickAll" title="全选当前可见行"></th>
               <th style="width:26px"></th>
               <th style="width:64px">状态</th>
               <th>主机</th><th style="width:70px">端口</th><th>用户</th>
-              <th>分组</th><th>备注</th><th style="width:150px">最近连接</th><th style="width:150px">操作</th>
+              <th>分组</th><th>备注</th><th style="width:140px">最近连接</th><th style="width:156px">操作</th>
             </tr>
           </thead>
           <tbody id="rows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
         </table>
       </div>
+      <p class="hint" style="margin:8px 2px 0">提示：双击行直接连接；拖动 ⋮⋮ 调整顺序（手工排序模式下保存）；勾选多行后点顶部「批量连接」。</p>
     </section>
 
     <section class="content" id="page-settings" hidden>
-      <!-- 页签（原版设置窗口 5 页：窗口 / 显示 / 本地资源 / 体验 / 高级） -->
       <div class="toolbar" id="setTabs">
         <sl-button size="small" class="tab-btn" data-tab="window" variant="primary">窗口</sl-button>
         <sl-button size="small" class="tab-btn" data-tab="display" variant="default">显示</sl-button>
@@ -89,19 +91,19 @@
       </div>
 
       <div class="card set-pane" data-pane="window">
-        <h3 style="margin:0 0 4px;font-size:14px">窗口行为</h3>
-        <p class="hint" style="margin:0 0 10px">配置关闭、最小化、托盘和自启动行为</p>
+        <h3 class="pane-title">窗口行为</h3>
+        <p class="hint">配置关闭、最小化、托盘、置顶和开机自启行为（桌面壳保存后实时生效）</p>
         <div class="form-grid">
           <label>关闭按钮最小化到托盘</label>
           <div class="row-inline"><sl-switch id="setCloseToTray"></sl-switch><span class="meta">点击关闭时隐藏到系统托盘</span></div>
           <label>最小化到托盘</label>
           <div class="row-inline"><sl-switch id="setMinimizeToTray"></sl-switch><span class="meta">最小化时隐藏到系统托盘</span></div>
           <label>Esc 隐藏到托盘</label>
-          <div class="row-inline"><sl-switch id="setEscToTray"></sl-switch><span class="meta">按 Esc 键时隐藏窗口</span></div>
+          <div class="row-inline"><sl-switch id="setEscToTray"></sl-switch><span class="meta">无弹窗且焦点不在输入框时，按 Esc 隐藏主窗口</span></div>
           <label>窗口置顶</label>
           <div class="row-inline"><sl-switch id="setTopmost"></sl-switch><span class="meta">保持窗口始终在最前</span></div>
           <label>开机自启（静默到托盘）</label>
-          <div class="row-inline"><sl-switch id="setAutoStart"></sl-switch><span class="meta">系统启动时自动运行并最小化到托盘（Windows 走计划任务）</span></div>
+          <div class="row-inline"><sl-switch id="setAutoStart"></sl-switch><span class="meta">Windows 桌面壳通过计划任务自启（--silent 进托盘）</span></div>
           <label>排序方式</label>
           <sl-select id="setSortMode" size="small">
             <sl-option value="manual">手工拖拽</sl-option>
@@ -111,13 +113,13 @@
       </div>
 
       <div class="card set-pane" data-pane="display" hidden>
-        <h3 style="margin:0 0 4px;font-size:14px">显示配置</h3>
-        <p class="hint" style="margin:0 0 10px">远程桌面大小与颜色深度（发起连接时写入 .rdp）</p>
+        <h3 class="pane-title">显示配置</h3>
+        <p class="hint">远程桌面大小与颜色深度（发起连接时写入 .rdp / xfreerdp 参数）</p>
         <div class="form-grid">
           <label>分辨率</label>
           <div class="row-inline">
             <sl-select id="setResolutionPreset" size="small" style="width:170px"></sl-select>
-            <sl-input id="setResolution" size="small" placeholder="或手输 1920*1080，留空=全屏"></sl-input>
+            <sl-input id="setResolution" size="small" placeholder="如 1920*1080（全屏选「全屏」）"></sl-input>
           </div>
           <label>多显示器</label>
           <div class="row-inline"><sl-switch id="advUseMultiMon"></sl-switch><span class="meta">将所有监视器用于远程会话</span></div>
@@ -132,8 +134,8 @@
       </div>
 
       <div class="card set-pane" data-pane="local" hidden>
-        <h3 style="margin:0 0 4px;font-size:14px">本地资源</h3>
-        <p class="hint" style="margin:0 0 10px">音频、键盘和本地设备重定向</p>
+        <h3 class="pane-title">本地资源</h3>
+        <p class="hint">音频、键盘和本地设备重定向</p>
         <div class="form-grid">
           <label>远程音频</label>
           <div class="row-inline"><sl-select id="advAudioMode" size="small" style="width:190px">
@@ -148,21 +150,21 @@
             <sl-option value="2">仅在全屏显示时</sl-option>
           </sl-select><span class="meta">应用 Windows 组合键的位置</span></div>
           <label>打印机重定向</label>
-          <div class="row-inline"><sl-switch id="advRedirectPrinters"></sl-switch><span class="meta">在远程会话中使用本地打印机</span></div>
+          <div class="row-inline"><sl-switch id="advRedirectPrinters"></sl-switch><span class="meta">在远程会话中使用本地打印机（仅 mstsc）</span></div>
           <label>剪贴板重定向</label>
           <div class="row-inline"><sl-switch id="setClipboard"></sl-switch><span class="meta">共享剪贴板（分组级覆盖仍优先生效）</span></div>
           <label>共享本地磁盘</label>
-          <div class="row-inline"><sl-switch id="setRedirectDrive"></sl-switch><span class="meta">drivestoredirect</span></div>
-          <label>共享盘符</label>
-          <sl-input id="setDriveLetter" size="small" placeholder="* 表示全部盘符；或 D"></sl-input>
+          <div class="row-inline"><sl-switch id="setRedirectDrive"></sl-switch><span class="meta">drivestoredirect（Linux 下填绝对路径如 /home/user）</span></div>
+          <label>共享盘符 / 目录</label>
+          <sl-input id="setDriveLetter" size="small" placeholder="Windows 填 * 或 D；Linux 可填 /home/user"></sl-input>
           <label>强制控制台模式</label>
-          <div class="row-inline"><sl-switch id="setConsole"></sl-switch><span class="meta">/admin 会话</span></div>
+          <div class="row-inline"><sl-switch id="setConsole"></sl-switch><span class="meta">/admin 会话（远程管理控制台）</span></div>
         </div>
       </div>
 
       <div class="card set-pane" data-pane="exp" hidden>
-        <h3 style="margin:0 0 4px;font-size:14px">体验</h3>
-        <p class="hint" style="margin:0 0 10px">优化连接速度与视觉效果</p>
+        <h3 class="pane-title">体验</h3>
+        <p class="hint">优化连接速度与视觉效果</p>
         <div class="form-grid">
           <label>连接速度</label>
           <div class="row-inline"><sl-select id="advConnectionType" size="small" style="width:260px">
@@ -195,8 +197,8 @@
       </div>
 
       <div class="card set-pane" data-pane="adv" hidden>
-        <h3 style="margin:0 0 4px;font-size:14px">高级</h3>
-        <p class="hint" style="margin:0 0 10px">服务器身份验证与安全选项</p>
+        <h3 class="pane-title">高级</h3>
+        <p class="hint">服务器身份验证与安全选项</p>
         <div class="form-grid">
           <label>服务器身份验证策略</label>
           <div class="row-inline"><sl-select id="advAuthLevel" size="small" style="width:260px">
@@ -208,7 +210,7 @@
           <div class="row-inline"><sl-switch id="advUseWebAuth"></sl-switch><span class="meta">使用 Web 帐户登录远程计算机（enablecredsspsupport:0）</span></div>
         </div>
         <div class="card-head" style="margin-top:16px">
-          <h3 style="margin:0 0 4px;font-size:14px">数据备份</h3>
+          <h3 class="pane-title" style="margin:0">数据备份</h3>
           <span class="push"></span>
           <sl-button size="small" id="btnBackupExport">导出备份</sl-button>
           <sl-button size="small" id="btnBackupImport">导入备份</sl-button>
@@ -219,7 +221,7 @@
 
       <div class="card" style="margin-top:14px">
         <div class="card-head">
-          <h3 style="margin:0 0 4px;font-size:14px">主密码</h3>
+          <h3 class="pane-title" style="margin:0">主密码</h3>
           <span class="meta" id="masterHint">未配置：凭据以本机密钥加密（Windows DPAPI / Linux machine-id）。</span>
           <span class="push"></span>
           <sl-tag size="small" id="masterTag" variant="neutral">未配置</sl-tag>
@@ -229,7 +231,7 @@
           <sl-input id="masterOld" size="small" type="password" password-toggle hidden></sl-input>
           <label>新主密码</label>
           <div class="row-inline">
-            <sl-input id="masterNew" size="small" type="password" password-toggle placeholder="留空 = 移除主密码"></sl-input>
+            <sl-input id="masterNew" size="small" type="password" password-toggle placeholder="新主密码"></sl-input>
             <sl-input id="masterNew2" size="small" type="password" password-toggle placeholder="确认新主密码"></sl-input>
           </div>
         </div>
@@ -240,13 +242,15 @@
       </div>
 
       <div class="card" style="margin-top:14px">
-        <h3 style="margin:0 0 4px;font-size:14px">启动密码</h3>
+        <h3 class="pane-title">启动密码</h3>
         <p class="hint" id="launchHint">未设置：任何人打开本工具都能看到连接列表。</p>
         <div class="form-grid">
           <label id="launchOldLabel">原启动密码</label>
           <sl-input id="launchOld" size="small" type="password" password-toggle hidden></sl-input>
           <label>新启动密码</label>
-          <sl-input id="launchNew" size="small" type="password" password-toggle placeholder="留空 = 不修改"></sl-input>
+          <sl-input id="launchNew" size="small" type="password" password-toggle placeholder="新启动密码"></sl-input>
+          <label>确认新启动密码</label>
+          <sl-input id="launchNew2" size="small" type="password" password-toggle placeholder="再次输入新启动密码"></sl-input>
         </div>
         <div class="form-actions">
           <sl-button size="small" variant="primary" id="btnLaunchSave">保存启动密码</sl-button>
@@ -257,7 +261,7 @@
 
     <section class="content" id="page-server" hidden>
       <div class="card">
-        <h3 style="margin:0 0 10px;font-size:14px">本机远程桌面服务</h3>
+        <h3 class="pane-title" style="margin-bottom:10px">本机远程桌面服务</h3>
         <div class="form-grid">
           <label>远程桌面（RDP 服务）</label>
           <div style="display:flex;align-items:center;gap:10px">
@@ -289,8 +293,8 @@
   <div class="field"><label>主机 *</label><sl-input id="fHost" size="small" placeholder="例如 10.1.1.100"></sl-input></div>
   <div class="field"><label>端口</label><sl-input id="fPort" size="small" type="number" value="3389"></sl-input></div>
   <div class="field"><label>用户名</label><sl-input id="fUser" size="small" value="Administrator"></sl-input></div>
-  <div class="field"><label>密码（留空 = 保留原密码）</label><sl-input id="fPass" size="small" type="password" password-toggle></sl-input></div>
-  <div class="field"><label>分组</label><sl-input id="fGroup" size="small"></sl-input></div>
+  <div class="field"><label>密码（编辑时留空 = 保留原密码）</label><sl-input id="fPass" size="small" type="password" password-toggle></sl-input></div>
+  <div class="field"><label>分组</label><sl-input id="fGroup" size="small" placeholder="可留空"></sl-input></div>
   <div class="field"><label>备注</label><sl-input id="fRemark" size="small"></sl-input></div>
   <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
     <sl-button id="btnCancel" size="small">取消</sl-button>
@@ -306,21 +310,46 @@
   </div>
 </sl-dialog>
 
-<sl-dialog id="dlgGroup" label="分组设置" style="--width:420px">
+<sl-dialog id="dlgGroup" label="分组覆盖设置" style="--width:460px">
+  <p class="hint" style="margin:0 0 10px">勾选「覆盖」表示本组强制使用该值；不勾 = 跟随全局设置。全部不勾保存 = 清除本组覆盖。</p>
   <div class="field"><label>分组名</label><sl-input id="gName" size="small" disabled></sl-input></div>
-  <div class="field"><label>分辨率（留空=继承全局）</label><sl-input id="gResolution" size="small" placeholder="如 1920*1080"></sl-input></div>
-  <div class="field"><label>共享剪贴板</label>
+  <div class="field">
+    <label>分辨率</label>
+    <div style="display:flex;gap:10px;align-items:center">
+      <sl-checkbox id="gResEnable" size="small">覆盖</sl-checkbox>
+      <sl-input id="gResolution" size="small" placeholder="如 1920*1080 或 全屏" style="flex:1"></sl-input>
+    </div>
+  </div>
+  <div class="field">
+    <label>共享剪贴板</label>
     <div style="display:flex;gap:10px;align-items:center">
       <sl-checkbox id="gCbEnable" size="small">覆盖</sl-checkbox><sl-switch id="gCb" size="small"></sl-switch>
+      <span class="meta" style="font-size:12px;color:#516074" id="gCbText">关</span>
+    </div>
+  </div>
+  <div class="field">
+    <label>共享本地磁盘</label>
+    <div style="display:flex;gap:10px;align-items:center">
+      <sl-checkbox id="gDrvEnable" size="small">覆盖</sl-checkbox><sl-switch id="gDrv" size="small"></sl-switch>
+      <span class="meta" style="font-size:12px;color:#516074">开启</span>
+    </div>
+  </div>
+  <div class="field">
+    <label>共享盘符</label>
+    <div style="display:flex;gap:10px;align-items:center">
+      <sl-checkbox id="gDlEnable" size="small">覆盖</sl-checkbox>
+      <sl-input id="gDriveLetter" size="small" placeholder="如 * 或 D" style="flex:1"></sl-input>
     </div>
   </div>
   <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
+    <sl-button id="btnGroupClear" size="small" variant="danger-outline" style="margin-right:auto">清除本组覆盖</sl-button>
     <sl-button id="btnGroupCancel" size="small">取消</sl-button>
     <sl-button id="btnGroupSave" size="small" variant="primary">保存</sl-button>
   </div>
 </sl-dialog>
 
-<sl-dialog id="dlgLaunchGate" label="请输入启动密码" style="--width:380px">
+<sl-dialog id="dlgLaunchGate" label="" no-header style="--width:380px">
+  <h3 style="margin:0 0 8px;font-size:16px">请输入启动密码</h3>
   <p class="hint" id="launchGateHint" style="margin:0 0 10px"></p>
   <div class="field"><label>启动密码</label><sl-input id="gateSecret" size="small" type="password" password-toggle></sl-input></div>
   <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
@@ -328,7 +357,7 @@
   </div>
 </sl-dialog>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="assets/app.js"></script>
 </body>
 </html>

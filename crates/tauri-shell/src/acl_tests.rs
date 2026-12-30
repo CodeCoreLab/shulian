@@ -69,3 +69,29 @@ fn unknown_command_is_rejected() {
     let r = invoke("read_db_file", "http://127.0.0.1:53999/");
     assert!(r.is_ok(), "未登记命令必须被拒，实得 {r:?}");
 }
+
+
+#[test]
+fn esc_script_guards_dialogs_inputs_and_promise_rejection() {
+    let s = crate::ESC_INIT_SCRIPT;
+    assert!(s.contains("sl-dialog[open]"), "必须跳过已打开的对话框");
+    assert!(s.contains("composedPath"), "必须穿透 shadow DOM 判断焦点是否在 sl-input 内部");
+    assert!(s.contains("catch"), "IPC 失败必须有 Promise 捕获，不产生未处理拒绝");
+    assert!(s.contains("hide_main_window"));
+}
+
+#[test]
+fn live_options_shared_updates_apply_to_all_handles() {
+    use std::sync::{Arc, Mutex};
+    let s = shulian_core::settings::AppSettings {
+        close_to_tray: false,
+        topmost: true,
+        auto_start: true,
+        ..Default::default()
+    };
+    let live = Arc::new(crate::LiveOptions { opts: Mutex::new(crate::ShellOptions::from(&s)) });
+    let c2 = live.clone();
+    assert!(live.get().topmost && live.get().auto_start && !live.get().close_to_tray);
+    c2.set(crate::ShellOptions::from(&shulian_core::settings::AppSettings::default()));
+    assert_eq!(live.get(), crate::ShellOptions::from(&shulian_core::settings::AppSettings::default()));
+}

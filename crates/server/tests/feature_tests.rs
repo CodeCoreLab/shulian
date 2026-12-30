@@ -57,6 +57,7 @@ fn state_with(db_path: &std::path::Path, token: &str, launcher: Arc<RecordingLau
         token: token.to_string(),
         launcher,
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
+        on_settings_changed: None,
     })
 }
 
@@ -127,7 +128,7 @@ async fn settings_full_payload_roundtrip_and_patch_semantics() {
     assert_eq!(d2["advanced"]["ColorDepth"], 16);
     assert_eq!(d2["advanced"]["AuthLevel"], 0);
     assert_eq!(d2["advanced"]["UseWebAuth"], true);
-    // 未提交的 advanced 字段回落 struct 默认（serde default），不是旧值
+    // PATCH 语义：advanced 内未提交的字段也保留旧值（KeyboardHook 默认即 2）
     assert_eq!(d2["advanced"]["KeyboardHook"], 2);
     assert_eq!(d2["advanced"]["ConnectionType"], 7);
 
@@ -158,6 +159,15 @@ async fn settings_full_payload_roundtrip_and_patch_semantics() {
     assert_eq!(d3["advanced"]["AuthLevel"], 1);
     assert_eq!(d3["advanced"]["UseWebAuth"], true);
 
+    // 部分 advanced 更新：只改 ColorDepth，保留上一次写入的 UseWebAuth=true / AudioMode=2
+    let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"advanced":{"ColorDepth":32}}"#)).await;
+    assert_eq!(code, StatusCode::OK);
+    let d_part = json_of(&app, "GET", "/api/settings", None).await["defaults"].clone();
+    assert_eq!(d_part["advanced"]["ColorDepth"], 32);
+    assert_eq!(d_part["advanced"]["UseWebAuth"], true);
+    assert_eq!(d_part["advanced"]["AudioMode"], 2);
+    assert_eq!(d_part["advanced"]["DisableWallpaper"], true);
+
     // 非法枚举 → 400 且不写库
     let (code, body) = req(&app, "PUT", "/api/settings", Some(r#"{"sort_mode":"bogus"}"#)).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
@@ -165,7 +175,7 @@ async fn settings_full_payload_roundtrip_and_patch_semantics() {
     let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"advanced":{"ColorDepth":20}}"#)).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
     let d4 = json_of(&app, "GET", "/api/settings", None).await["defaults"].clone();
-    assert_eq!(d4["advanced"]["ColorDepth"], 24, "被拒请求不得改库");
+    assert_eq!(d4["advanced"]["ColorDepth"], 32, "被拒请求不得改库");
     let _ = std::fs::remove_file(&p);
 }
 
@@ -376,8 +386,9 @@ async fn batch_connect_and_repair_credential() {
     let (code, body) = req(&app, "POST", "/api/credentials/repair", Some(r#"{"host":"a.local"}"#)).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["ok"], true);
-    // 测试 app 未安装平台钩子 → cleared=false；消息里回主机名
+    // 测试 app 未安装平台钩子 → cleared=false，ok=false（不再假报 ok:true）；消息里回主机名
+    assert_eq!(v["cleared"], false);
+    assert_eq!(v["ok"], false);
     assert!(v["message"].as_str().unwrap().contains("a.local"));
     let _ = std::fs::remove_file(&p);
 }
@@ -532,4 +543,94 @@ async fn req_bytes(app: &Router, method: &str, uri: &str, token: &str, body: Opt
 async fn post_raw(app: &Router, uri: &str, token: &str, body: Vec<u8>) -> (StatusCode, String) {
     let (code, bytes) = req_bytes(app, "POST", uri, token, Some(body)).await;
     (code, String::from_utf8_lossy(&bytes).to_string())
+}
+
+#[tokio::test]
+async fn master_locked_connect_returns_409_code_master_locked() {
+    let p = tmp_db("mlock-http");
+    let launcher = Arc::new(RecordingLauncher::new());
+    let app = app_with(&p, launcher);
+    req(&app, "POST", "/api/connections", Some(r#"{"host":"m1.local","port":3389,"secret":"pw"}"#)).await;
+    req(&app, "POST", "/api/master/set", Some(r#"{"new_pw":"mpw","old_pw":""}"#)).await;
+
+    // 新 Repo（未解锁主密码）共享同一 DB 文件
+    let app2 = app_with(&p, Arc::new(RecordingLauncher::new()));
+    let (code, body) = req(&app2, "POST", "/api/connections/1/connect", None).await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "master_locked", "{body}");
+
+    // 未解锁时写入新密码也是 400（提示解锁），不是 423（不能误触启动门禁框）
+    let (code, _) = req(&app2, "POST", "/api/connections", Some(r#"{"host":"x.local","secret":"p"}"#)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[tokio::test]
+async fn update_and_connect_missing_id_return_404() {
+    let p = tmp_db("404");
+    let app = app_with(&p, Arc::new(RecordingLauncher::new()));
+    let (code, _) = req(&app, "PUT", "/api/connections/8888", Some(r#"{"host":"h"}"#)).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = req(&app, "POST", "/api/connections/8888/connect", None).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = req(&app, "GET", "/api/connections/8888/rdp", None).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_file(&p);
+}
+
+#[tokio::test]
+async fn settings_route_triggers_change_hook_and_validates_resolution() {
+    let p = tmp_db("hook");
+    let db = Database::open(&p).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_cb = seen.clone();
+    let state = Arc::new(AppState {
+        repo: Mutex::new(Repo::new(db, Box::new(AesLocalProtector::new("m", "L1$")))),
+        token: "tok".into(),
+        launcher: Arc::new(RecordingLauncher::new()),
+        admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
+        on_settings_changed: Some(Arc::new(move |s| {
+            seen_cb.lock().unwrap().push(s.topmost);
+        })),
+    });
+    let app = router(state);
+    let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"topmost":true}"#)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(seen.lock().unwrap().as_slice(), &[true], "保存设置后必须触发 on_settings_changed");
+
+    // 非法分辨率拒绝且不动库
+    let (code, body) = req(&app, "PUT", "/api/settings", Some(r#"{"resolution":"abc*def"}"#)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+    // 「全屏」保存后原样保留（不被归一化成默认 1920*1080）
+    let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"resolution":"全屏"}"#)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(json_of(&app, "GET", "/api/settings", None).await["defaults"]["resolution"], "全屏");
+    // local-rdp 非法端口类型/范围全部 400 中文错误而非 422
+    let (code, body) = req(&app, "POST", "/api/local-rdp/port", Some(r#"{"port":70000}"#)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(body.contains("端口范围"), "{body}");
+    let _ = std::fs::remove_file(&p);
+}
+
+#[tokio::test]
+async fn group_list_endpoint_and_case_insensitive_override() {
+    let p = tmp_db("groups");
+    let app = app_with(&p, Arc::new(RecordingLauncher::new()));
+    let (code, _) = req(&app, "PUT", "/api/groups/Prod", Some(r#"{"resolution":"全屏","redirect_local_drive":false}"#)).await;
+    assert_eq!(code, StatusCode::OK);
+    let list = json_of(&app, "GET", "/api/groups", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0], "Prod");
+    // 大小写不同读取命中同一组
+    let g = json_of(&app, "GET", "/api/groups/prod", None).await;
+    assert_eq!(g["resolution"], "全屏");
+    assert_eq!(g["redirect_local_drive"], false);
+    // 空组名 400
+    let (code, _) = req(&app, "PUT", "/api/groups/%20%20", Some(r#"{"resolution":"1920*1080"}"#)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    // 全继承清除
+    req(&app, "PUT", "/api/groups/PROD", Some(r#"{}"#)).await;
+    assert_eq!(json_of(&app, "GET", "/api/groups", None).await.as_array().unwrap().len(), 0);
+    let _ = std::fs::remove_file(&p);
 }

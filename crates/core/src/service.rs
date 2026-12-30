@@ -17,6 +17,8 @@ pub enum ServiceError {
     Db(DbError),
     Crypto(CryptoError),
     Invalid(String),
+    /// 目标资源不存在（HTTP 层映射为 404）。
+    NotFound(String),
 }
 
 impl std::fmt::Display for ServiceError {
@@ -25,6 +27,7 @@ impl std::fmt::Display for ServiceError {
             ServiceError::Db(e) => write!(f, "{e}"),
             ServiceError::Crypto(e) => write!(f, "{e}"),
             ServiceError::Invalid(m) => write!(f, "{m}"),
+            ServiceError::NotFound(m) => write!(f, "{m}"),
         }
     }
 }
@@ -316,8 +319,20 @@ impl Repo {
         crate::platform::clear_os_credential(host)
     }
 
+    /// 已配置主密码但本会话未解锁时，禁止把新密码以本机 D1$/L1$ 密文落库：
+    /// 否则这条密文换机后拿主密码也解不开（原版隐式回退 DPAPI 的隐患在此收口）。
+    fn ensure_encrypt_allowed(&self, new_secret: &str) -> Result<()> {
+        if !new_secret.is_empty() && self.is_master_configured() && self.master_key.is_none() {
+            return Err(ServiceError::Invalid(
+                "已配置主密码但未解锁：请先点右上角「解锁」输入主密码，再保存密码（避免密文退回本机绑定）。".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn create_connection(&self, form: &ConnectionForm) -> Result<ConnectionItem> {
         form.validate()?;
+        self.ensure_encrypt_allowed(&form.secret)?;
         let cipher = self.encrypt(&form.secret)?;
         let mut item = ConnectionItem {
             host: form.host.trim().to_string(),
@@ -329,14 +344,7 @@ impl Repo {
             ..Default::default()
         };
         // 新记录追加到末尾
-        let max_sort: i32 = self
-            .db
-            .load_all()?
-            .iter()
-            .map(|c| c.sort_order)
-            .max()
-            .unwrap_or(0);
-        item.sort_order = max_sort + 1;
+        item.sort_order = self.db.max_sort_order()?.saturating_add(1);
         self.db.insert(&mut item)?;
         Ok(item)
     }
@@ -346,13 +354,12 @@ impl Repo {
         form.validate()?;
         let existing = self
             .db
-            .load_all()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| ServiceError::Invalid(format!("连接 {id} 不存在")))?;
+            .get_by_id(id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("连接 {id} 不存在")))?;
         let cipher = if form.secret.is_empty() {
             existing.secret_cipher
         } else {
+            self.ensure_encrypt_allowed(&form.secret)?;
             self.encrypt(&form.secret)?
         };
         let updated = ConnectionItem {
@@ -373,24 +380,48 @@ impl Repo {
         Ok(self.db.delete(id)?)
     }
 
+    /// 重排：传入 id 必须全部存在、互不重复。
+    /// 只重排传入的子集（部分可见列表拖拽，如筛选后拖动）不会把其他记录的 SortOrder 改成重复值：
+    /// 先在事务内把它们按目标顺序排到前列（1..k），未出现在 ids 里的其余记录保持相对顺序顺延。
     pub fn reorder(&self, ids: &[i64]) -> Result<()> {
-        let existing: Vec<i64> = self.db.load_all()?.iter().map(|c| c.id).collect();
-        for id in ids {
-            if !existing.contains(id) {
-                return Err(ServiceError::Invalid(format!("排序包含不存在的连接 {id}")));
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != ids.len() {
+            return Err(ServiceError::Invalid("排序列表包含重复 id".into()));
+        }
+        let existing = self.db.all_ids()?;
+        if let Some(bad) = ids.iter().find(|id| !existing.contains(id)) {
+            return Err(ServiceError::Invalid(format!("排序包含不存在的连接 {bad}")));
+        }
+        // 保持「未出现在 ids 里的记录」在原全局位置不动，只重排 ids 所占的位置：
+        // 这样筛选后拖动可见行不会把其他行挤到顶部或打乱相对位置。
+        let id_set: std::collections::HashSet<i64> = ids.iter().copied().collect();
+
+        let mut positions = Vec::with_capacity(ids.len());
+        for (pos, id) in existing.iter().enumerate() {
+            if id_set.contains(id) {
+                positions.push(pos);
             }
         }
-        Ok(self.db.reorder(ids)?)
+        let mut merged = existing.clone();
+        for (k, &pos) in positions.iter().enumerate() {
+            if k < ids.len() {
+                merged[pos] = ids[k];
+            }
+        }
+        Ok(self.db.reorder(&merged)?)
     }
 
     /// 取连接明文凭据（供拉起 RDP 后端时写凭据存储，不进命令行）。
     pub fn connection_credentials(&self, id: i64) -> Result<(ConnectionItem, String)> {
         let item = self
             .db
-            .load_all()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| ServiceError::Invalid(format!("连接 {id} 不存在")))?;
+            .get_by_id(id)?
+            .ok_or_else(|| ServiceError::NotFound(format!("连接 {id} 不存在")))?;
         let plain = self.try_decrypt(&item.secret_cipher)?;
         Ok((item, plain))
     }

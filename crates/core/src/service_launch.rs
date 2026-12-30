@@ -31,6 +31,12 @@ pub enum LaunchUnlock {
     NotConfigured,
 }
 
+/// 锁定时长（分钟）：`min(60, 1 * (failures / 5))`。用 u64 计算避免计数放大时 u32 乘法溢出。
+pub fn lock_minutes_for(failures: u32) -> u32 {
+    let m = u64::from(LAUNCH_BASE_LOCK_MINUTES) * (u64::from(failures) / u64::from(LAUNCH_MAX_FAILURES));
+    m.min(60) as u32
+}
+
 impl Repo {
     /// 是否已配置启动密码（Settings 同时有非空 hash 与 salt，对齐 C# HasLaunchPassword）。
     pub fn launch_secret_configured(&self) -> bool {
@@ -92,7 +98,7 @@ impl Repo {
         let failures = (self.launch_fail_count() + 1).min(LAUNCH_FAIL_COUNT_CAP);
         let _ = self.db.set_setting(keys::LAUNCH_FAIL_COUNT, &failures.to_string());
         if failures >= LAUNCH_MAX_FAILURES {
-            let lock_minutes = (LAUNCH_BASE_LOCK_MINUTES * (failures / LAUNCH_MAX_FAILURES)).min(60);
+            let lock_minutes = lock_minutes_for(failures);
             let until = now_unix + i64::from(lock_minutes) * 60;
             let _ = self.db.set_setting(keys::LAUNCH_LOCKED_UNTIL, &until.to_string());
             return LaunchUnlock::Locked {
@@ -125,8 +131,18 @@ impl Repo {
         }
         let salt = crypto::random_bytes_16();
         let hash = crypto::hash_launch_secret(new_pw, &salt);
-        self.db.set_setting(keys::LAUNCH_HASH, &hash)?;
-        self.db.set_setting(keys::LAUNCH_SALT, &crypto::b64_encode(&salt))?;
+        let salt_b64 = crypto::b64_encode(&salt);
+        self.db.with_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO Settings (Key, Value) VALUES (?1, ?2) ON CONFLICT(Key) DO UPDATE SET Value=excluded.Value;",
+                rusqlite::params![keys::LAUNCH_HASH, hash],
+            )?;
+            tx.execute(
+                "INSERT INTO Settings (Key, Value) VALUES (?1, ?2) ON CONFLICT(Key) DO UPDATE SET Value=excluded.Value;",
+                rusqlite::params![keys::LAUNCH_SALT, salt_b64],
+            )?;
+            Ok(())
+        })?;
         self.reset_launch_failures();
         self.launch_unlocked = true;
         Ok(())
@@ -137,13 +153,26 @@ impl Repo {
         if !self.launch_secret_configured() {
             return Ok(());
         }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let remain = self.launch_locked_remaining(now);
+        if remain > 0 {
+            return Err(ServiceError::Invalid(format!("启动密码已锁定，请 {remain} 秒后重试")));
+        }
         let hash = self.db.get_setting(keys::LAUNCH_HASH).ok().flatten().unwrap_or_default();
         let salt = self.db.get_setting(keys::LAUNCH_SALT).ok().flatten().unwrap_or_default();
         if !crypto::verify_launch_secret(current_pw, &hash, &salt) {
-            return Err(ServiceError::Invalid("启动密码不正确".into()));
+            return Err(ServiceError::Invalid("原启动密码不正确".into()));
         }
-        self.db.delete_setting(keys::LAUNCH_HASH)?;
-        self.db.delete_setting(keys::LAUNCH_SALT)?;
+        self.db.with_transaction(|tx| {
+            tx.execute("DELETE FROM Settings WHERE Key=?1;", rusqlite::params![keys::LAUNCH_HASH])?;
+            tx.execute("DELETE FROM Settings WHERE Key=?1;", rusqlite::params![keys::LAUNCH_SALT])?;
+            tx.execute("DELETE FROM Settings WHERE Key=?1;", rusqlite::params![keys::LAUNCH_FAIL_COUNT])?;
+            tx.execute("DELETE FROM Settings WHERE Key=?1;", rusqlite::params![keys::LAUNCH_LOCKED_UNTIL])?;
+            Ok(())
+        })?;
         self.reset_launch_failures();
         self.launch_unlocked = true;
         Ok(())

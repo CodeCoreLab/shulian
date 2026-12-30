@@ -91,6 +91,16 @@ impl Database {
         &self.path
     }
 
+    /// 在已打开的库连接上做 `VACUUM INTO`（保留当前事务视图，WAL 页已合并进快照）。
+    pub fn vacuum_into(&self, target: &Path) -> Result<()> {
+        if target.exists() {
+            std::fs::remove_file(target)?;
+        }
+        let target_str = target.to_string_lossy().to_string();
+        self.conn.execute("VACUUM INTO ?1;", params![target_str])?;
+        Ok(())
+    }
+
     /// 关闭底层连接（导入替换文件前必须先关：Windows 上打开的句柄会阻止 rename）。
     fn close_conn(&mut self) -> Result<()> {
         let placeholder = Connection::open_in_memory()?;
@@ -122,12 +132,19 @@ impl Database {
         let staging = self.path.with_extension("db.import-check");
         let precheck = (|| -> Result<()> {
             std::fs::copy(source, &staging)?;
-            let bytes = std::fs::read(&staging)?;
-            const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
-            if bytes.len() < 16 || &bytes[..16] != SQLITE_MAGIC {
-                return Err(DbError::Invalid("不是有效的 SQLite 数据库文件".into()));
+            {
+                use std::io::Read;
+                let mut f = std::fs::File::open(&staging)?;
+                let mut head = [0u8; 16];
+                if f.read(&mut head).unwrap_or(0) < 16 || &head != b"SQLite format 3\0" {
+                    return Err(DbError::Invalid("不是有效的 SQLite 数据库文件".into()));
+                }
             }
-            let probe = Connection::open(&staging)?;
+            let probe = Connection::open_with_flags(
+                &staging,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            probe.busy_timeout(std::time::Duration::from_millis(5000))?;
             for t in ["Connections", "Settings"] {
                 let n: i64 = probe.query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1;",
@@ -149,21 +166,25 @@ impl Database {
             return Err(e);
         }
 
-        // 阶段二：关连接 → 备份现库 → 原子替换
+        // 阶段二：在现有连接仍打开时先用 VACUUM INTO 做一致快照到 .db.bak（WAL 页不丢，
+        // 即便同文件还有别的打开句柄也能拿到完整已提交数据）→ 关连接 → 清残留 WAL → 原子替换
         let bak = self.path.with_extension("db.bak");
+        let have_bak = if self.path.exists() {
+            self.vacuum_into(&bak)?;
+            true
+        } else {
+            false
+        };
         self.close_conn()?;
         let _ = std::fs::remove_file(self.path.with_extension("db-wal"));
         let _ = std::fs::remove_file(self.path.with_extension("db-shm"));
         let swapped = (|| -> Result<()> {
-            if self.path.exists() {
-                std::fs::copy(&self.path, &bak)?;
-            }
             std::fs::rename(&staging, &self.path)?;
             Ok(())
         })();
         if let Err(e) = swapped {
             let _ = std::fs::remove_file(&staging);
-            if bak.exists() {
+            if have_bak && bak.exists() {
                 let _ = std::fs::copy(&bak, &self.path);
             }
             let _ = self.reopen();
@@ -172,7 +193,7 @@ impl Database {
 
         // 阶段三：重开 + 迁移；失败用 .bak 回滚
         if let Err(e) = self.reopen() {
-            if bak.exists() {
+            if have_bak && bak.exists() {
                 let _ = std::fs::copy(&bak, &self.path);
                 let _ = self.reopen();
             }
@@ -209,27 +230,38 @@ impl Database {
     }
 
     /// 迁移管线（对齐 C# 版本，v2 = GroupName / LastConnectedAt / Protocol）。
+    /// 逐列检测 + 事务内 ALTER：老库部分列已存在（或 schema.version 手改）也能安全补齐。
     fn apply_migrations(&self) -> Result<()> {
-        let current: i64 = self
-            .get_setting(keys::SCHEMA_VERSION)?
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(1);
-        if current >= 2 {
+        let has_group = self.column_exists("Connections", "GroupName")?;
+        let has_last = self.column_exists("Connections", "LastConnectedAt")?;
+        let has_proto = self.column_exists("Connections", "Protocol")?;
+        if has_group && has_last && has_proto {
+            let current: i64 = self
+                .get_setting(keys::SCHEMA_VERSION)?
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1);
+            if current < 2 {
+                self.set_setting(keys::SCHEMA_VERSION, "2")?;
+            }
             return Ok(());
         }
-        let has_all = self.column_exists("Connections", "GroupName")?
-            && self.column_exists("Connections", "LastConnectedAt")?
-            && self.column_exists("Connections", "Protocol")?;
-        if !has_all {
-            self.conn.execute_batch(
-                "BEGIN;
-                 ALTER TABLE Connections ADD COLUMN GroupName TEXT NOT NULL DEFAULT '';
-                 ALTER TABLE Connections ADD COLUMN LastConnectedAt INTEGER NOT NULL DEFAULT 0;
-                 ALTER TABLE Connections ADD COLUMN Protocol TEXT NOT NULL DEFAULT 'rdp';
-                 COMMIT;",
+        self.with_transaction(|tx| {
+            if !has_group {
+                tx.execute("ALTER TABLE Connections ADD COLUMN GroupName TEXT NOT NULL DEFAULT '';", [])?;
+            }
+            if !has_last {
+                tx.execute("ALTER TABLE Connections ADD COLUMN LastConnectedAt INTEGER NOT NULL DEFAULT 0;", [])?;
+            }
+            if !has_proto {
+                tx.execute("ALTER TABLE Connections ADD COLUMN Protocol TEXT NOT NULL DEFAULT 'rdp';", [])?;
+            }
+            tx.execute(
+                "INSERT INTO Settings (Key, Value) VALUES (?1, '2')
+                 ON CONFLICT(Key) DO UPDATE SET Value='2';",
+                params![keys::SCHEMA_VERSION],
             )?;
-        }
-        self.set_setting(keys::SCHEMA_VERSION, "2")?;
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -303,10 +335,6 @@ impl Database {
         Ok(list)
     }
 
-    pub fn launch_secret_configured(&self) -> bool {
-        matches!(self.get_setting(keys::LAUNCH_HASH), Ok(Some(v)) if !v.is_empty())
-    }
-
     // ---- Connections ----
 
     /// 与现版一致：SortOrder 升序、Id 升序。
@@ -334,6 +362,48 @@ impl Database {
             list.push(row?);
         }
         Ok(list)
+    }
+
+    /// 按 id 读取单条（避免每次全表扫描）。
+    pub fn get_by_id(&self, id: i64) -> Result<Option<ConnectionItem>> {
+        self.conn
+            .query_row(
+                "SELECT Id, Host, Port, UserName, Password, Remark, SortOrder, GroupName, LastConnectedAt, Protocol
+                 FROM Connections WHERE Id = ?1;",
+                params![id],
+                |r| {
+                    Ok(ConnectionItem {
+                        id: r.get(0)?,
+                        host: r.get(1)?,
+                        port: r.get(2)?,
+                        user_name: r.get(3)?,
+                        secret_cipher: r.get(4)?,
+                        remark: r.get(5)?,
+                        sort_order: r.get(6)?,
+                        group_name: r.get(7)?,
+                        last_connected_at: r.get(8)?,
+                        protocol: r.get(9)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    /// 全部 id（按 SortOrder, Id 顺序）。
+    pub fn all_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare("SELECT Id FROM Connections ORDER BY SortOrder ASC, Id ASC;")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn max_sort_order(&self) -> Result<i32> {
+        let v: i64 = self.conn.query_row("SELECT COALESCE(MAX(SortOrder), 0) FROM Connections;", [], |r| r.get(0))?;
+        Ok(i32::try_from(v).unwrap_or(i32::MAX))
     }
 
     /// 插入并回填 id。
@@ -422,19 +492,32 @@ impl Database {
     // ---- 分组覆盖（JSON 存 Settings，无缓存，对齐 C# GroupOptionStore）----
 
     pub fn load_group_overrides(&self) -> Result<HashMap<String, GroupOptions>> {
+        Ok(self
+            .load_group_overrides_raw()?
+            .into_iter()
+            .map(|(k, v)| (k.trim().to_lowercase(), v))
+            .collect())
+    }
+
+    /// 已配置分组覆盖的组名列表（保留原大小写，忽略大小写去重，排序后返回）。
+    pub fn group_override_names(&self) -> Result<Vec<String>> {
         let raw = self.get_setting(keys::OPTION_GROUP_OVERRIDES)?.unwrap_or_default();
         if raw.trim().is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Vec::new());
         }
-        // 键忽略大小写：与 C# 行为一致（"TEST" 与 "test" 同组）
-        let parsed: HashMap<String, GroupOptions> = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(_) => return Ok(HashMap::new()),
-        };
-        Ok(parsed
-            .into_iter()
-            .map(|(k, v)| (k.to_lowercase(), v))
-            .collect())
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        if let Some(obj) = parsed.as_object() {
+            for k in obj.keys() {
+                let t = k.trim();
+                if !t.is_empty() && seen.insert(t.to_lowercase()) {
+                    out.push(t.to_string());
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 
     pub fn get_group_override(&self, group: &str) -> Result<Option<GroupOptions>> {
@@ -451,26 +534,47 @@ impl Database {
         if g.is_empty() {
             return Ok(());
         }
-        let mut all = self.load_group_overrides()?;
-        let key = g.to_lowercase();
-        match opt {
-            None => {
-                all.remove(&key);
-            }
-            Some(o) if o.is_all_inherited() => {
-                all.remove(&key);
-            }
-            Some(o) => {
-                all.insert(key, o.clone());
-            }
+        let mut all = self.load_group_overrides_raw()?;
+        let lower = g.to_lowercase();
+        // 移除同组名的旧大小写键（保持大小写无关唯一）
+        all.retain(|k, _| k.to_lowercase() != lower);
+        let should_insert = match opt {
+            None => false,
+            Some(o) if o.is_all_inherited() => false,
+            Some(_) => true,
+        };
+        if should_insert {
+            all.insert(g.to_string(), opt.cloned().unwrap_or_default());
         }
-        let json = serde_json::to_string(&all).map_err(|e| DbError::Invalid(e.to_string()))?;
+        if all.is_empty() {
+            return self.set_setting(keys::OPTION_GROUP_OVERRIDES, "");
+        }
+        // 落盘用原版 PascalCase 字段名，保证原版 .NET 客户端打开同一 data.db 也能读到分组覆盖；
+        // 读取端（GroupOptions serde alias）同时兼容 snake_case。
+        let mut map = serde_json::Map::new();
+        for (k, o) in &all {
+            let mut m = serde_json::Map::new();
+            if let Some(v) = &o.resolution { m.insert("Resolution".into(), serde_json::Value::String(v.clone())); }
+            if let Some(v) = o.redirect_clipboard { m.insert("RedirectClipboard".into(), serde_json::Value::Bool(v)); }
+            if let Some(v) = o.redirect_local_drive { m.insert("RedirectLocalDrive".into(), serde_json::Value::Bool(v)); }
+            if let Some(v) = &o.local_drive_letter { m.insert("LocalDriveLetter".into(), serde_json::Value::String(v.clone())); }
+            map.insert(k.clone(), serde_json::Value::Object(m));
+        }
+        let json = serde_json::to_string(&serde_json::Value::Object(map))
+            .map_err(|e| DbError::Invalid(e.to_string()))?;
         self.set_setting(keys::OPTION_GROUP_OVERRIDES, &json)
     }
-}
 
-/// SQLite 文件头（前 16 字节），导入前校验。
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+    /// 读取分组覆盖 JSON，键保留原始大小写（查找时按小写匹配）。
+    fn load_group_overrides_raw(&self) -> Result<HashMap<String, GroupOptions>> {
+        let raw = self.get_setting(keys::OPTION_GROUP_OVERRIDES)?.unwrap_or_default();
+        if raw.trim().is_empty() {
+            return Ok(HashMap::new());
+        }
+        Ok(serde_json::from_str::<HashMap<String, GroupOptions>>(&raw).unwrap_or_default())
+    }
+
+}
 
 /// 整库备份导出：优先 `VACUUM INTO`（引擎内一致快照），失败回退文件拷贝。
 pub fn backup_export(db_path: &Path, target: &Path) -> Result<()> {
@@ -483,47 +587,15 @@ pub fn backup_export(db_path: &Path, target: &Path) -> Result<()> {
         std::fs::remove_file(target)?;
     }
     let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    // VACUUM INTO 失败不回退到裸文件拷贝：WAL 模式下未 checkpoint 的页不在主文件里，
+    // 裸拷贝会导出一份缺页/过期的库却当成功返回。宁可报错也不产出坏备份。
     let target_str = target.to_string_lossy().to_string();
-    match conn.execute("VACUUM INTO ?1;", params![target_str]) {
-        Ok(_) => Ok(()),
-        Err(_) => {
-            drop(conn);
-            std::fs::copy(db_path, target)?;
-            Ok(())
-        }
-    }
+    conn.execute("VACUUM INTO ?1;", params![target_str])?;
+    Ok(())
 }
 
-/// 导入：校验文件头 → 复制到临时文件 → 原子替换，失败保留原库。
-pub fn backup_import(source: &Path, db_path: &Path) -> Result<()> {
-    if !source.exists() {
-        return Err(DbError::Invalid("导入的数据库文件不存在".into()));
-    }
-    let bytes = std::fs::read(source)?;
-    if bytes.len() < 16 || &bytes[..16] != SQLITE_MAGIC {
-        return Err(DbError::Invalid("不是有效的 SQLite 数据库文件".into()));
-    }
-    // 结构校验：必须含 Connections 与 Settings 两张表
-    let probe = Connection::open(source)?;
-    for t in ["Connections", "Settings"] {
-        let n: i64 = probe.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1;",
-            params![t],
-            |r| r.get(0),
-        )?;
-        if n == 0 {
-            return Err(DbError::Invalid(format!("数据库缺少表 {t}")));
-        }
-    }
-    drop(probe);
-
-    let tmp = db_path.with_extension("db.importing");
-    std::fs::copy(source, &tmp)?;
-    // 先留一份旧库备份，再原子替换（同目录 rename 才原子）
-    if db_path.exists() {
-        let bak = db_path.with_extension("db.bak");
-        std::fs::copy(db_path, &bak)?;
-    }
-    std::fs::rename(&tmp, db_path)?;
-    Ok(())
+/// 供 server 在持有 Repo 锁时直接调用 Database::vacuum_into。
+pub fn backup_export_conn(db: &Database, target: &Path) -> Result<()> {
+    db.vacuum_into(target)
 }

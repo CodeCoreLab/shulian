@@ -16,7 +16,7 @@ impl Log {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
-            .unwrap_or_else(|| std::env::temp_dir());
+            .unwrap_or_else(std::env::temp_dir);
         let dir = base.join("StarCodeDev").join(tool_id);
         let _ = std::fs::create_dir_all(&dir);
         Self {

@@ -99,11 +99,11 @@ fn fixture(version: &str, payload: Vec<u8>) -> Fixture {
     let sig_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig.to_bytes());
     let routes = vec![
         (
-            format!("/CodeCoreLab/xmtool/releases/latest/download/update.json"),
+            "/CodeCoreLab/xmtool/releases/latest/download/update.json".to_string(),
             serde_json::to_vec(&manifest).unwrap(),
         ),
         (
-            format!("/CodeCoreLab/xmtool/releases/latest/download/update.json.sig"),
+            "/CodeCoreLab/xmtool/releases/latest/download/update.json.sig".to_string(),
             sig_b64.into_bytes(),
         ),
         (

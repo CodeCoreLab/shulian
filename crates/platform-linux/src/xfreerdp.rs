@@ -29,6 +29,12 @@ pub fn build_args(opt: &RdpOptions) -> Vec<String> {
     // 自签证书是内网常态（现版 mstsc 同样不校验），显式忽略
     args.push("/cert:ignore".into());
     args.push("/sec:tls".into());
+    // 颜色深度与多显示器在 FreeRDP 2.x/3.x 参数一致，映射自全局高级设置；
+    // 不映射 /sound、/printer：部分 Linux 桌面缺 PulseAudio/cups 时会导致会话初始化失败。
+    args.push(format!("/bpp:{}", opt.advanced.color_depth));
+    if opt.advanced.use_multi_mon {
+        args.push("/multimon".into());
+    }
     if opt.redirect_clipboard {
         args.push("/clipboard".into());
     }
@@ -107,7 +113,11 @@ impl RdpLauncher for XFreeRdpLauncher {
                 // stdin 随 drop 关闭 → xfreerdp 读到 EOF 后继续连接
             }
         }
-        // 不 wait：会话窗口由 xfreerdp 自己持有，进程退出由用户关闭窗口触发
+        // 异步回收子进程：直接 drop(Child) 在 Linux 上会留下 zombie（每连一次留一个僵尸进程）。
+        // 用独立线程 wait 到会话关闭为止，既不阻塞 HTTP 请求返回，又能回收退出状态。
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 }
@@ -178,6 +188,18 @@ mod tests {
         assert!(!build_args(&o).iter().any(|a| a.starts_with("/drive:")));
         o.local_drive_letter = "/home/user".into();
         assert!(build_args(&o).iter().any(|a| a == "/drive:local,/home/user"));
+    }
+
+    #[test]
+    fn bpp_and_multimon_map_from_advanced() {
+        let mut o = opts("x");
+        assert!(build_args(&o).contains(&"/bpp:32".to_string()));
+        assert!(!build_args(&o).contains(&"/multimon".to_string()));
+        o.advanced.color_depth = 16;
+        o.advanced.use_multi_mon = true;
+        let a = build_args(&o);
+        assert!(a.contains(&"/bpp:16".to_string()));
+        assert!(a.contains(&"/multimon".to_string()));
     }
 
     #[test]

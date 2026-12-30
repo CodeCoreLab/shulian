@@ -74,6 +74,7 @@ pub fn set_enabled<S: ServerOps>(ops: &S, enabled: bool) -> OpResult<()> {
 /// 1. 放行新端口；失败则不动注册表（旧端口不变）
 /// 2. 改注册表；失败则删新规则回滚
 /// 3. 清理其余旧规则（含旧端口）
+///
 /// 端口未变时：只确保规则存在并清理多余规则，不重复写注册表。
 pub fn change_port<S: ServerOps>(ops: &S, port: u16) -> OpResult<()> {
     if port == 0 {
@@ -194,6 +195,38 @@ pub fn handle_request_json<S: ServerOps>(ops: &S, raw: &str) -> HelperResponse {
         Err(e) => HelperResponse::err(e),
     }
 }
+
+/// 非 Windows 平台的占位实现：所有原语都明确失败（不静默返回假成功）。
+pub struct UnimplementedOps;
+
+impl ServerOps for UnimplementedOps {
+    fn current_port(&self) -> u16 {
+        DEFAULT_PORT
+    }
+    fn read_enabled(&self) -> bool {
+        false
+    }
+    fn write_enabled(&self, _enabled: bool) -> Result<(), String> {
+        Err("本平台未实现本机远程桌面管理".into())
+    }
+    fn write_port(&self, _port: u16) -> Result<(), String> {
+        Err("本平台未实现本机远程桌面管理".into())
+    }
+    fn add_rule(&self, _port: u16) -> bool {
+        false
+    }
+    fn remove_rule(&self, _port: u16) -> bool {
+        false
+    }
+    fn remove_rules_except(&self, _keep: u16) {}
+    fn is_listening(&self, _port: u16) -> bool {
+        false
+    }
+    fn is_elevated(&self) -> bool {
+        false
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -383,36 +416,5 @@ mod tests {
         assert!(!st.listening);
         m.state.borrow_mut().listening = vec![3389];
         assert!(status(&m).listening);
-    }
-}
-
-/// 非 Windows 平台的占位实现：所有原语都明确失败（不静默返回假成功）。
-pub struct UnimplementedOps;
-
-impl ServerOps for UnimplementedOps {
-    fn current_port(&self) -> u16 {
-        DEFAULT_PORT
-    }
-    fn read_enabled(&self) -> bool {
-        false
-    }
-    fn write_enabled(&self, _enabled: bool) -> Result<(), String> {
-        Err("本平台未实现本机远程桌面管理".into())
-    }
-    fn write_port(&self, _port: u16) -> Result<(), String> {
-        Err("本平台未实现本机远程桌面管理".into())
-    }
-    fn add_rule(&self, _port: u16) -> bool {
-        false
-    }
-    fn remove_rule(&self, _port: u16) -> bool {
-        false
-    }
-    fn remove_rules_except(&self, _keep: u16) {}
-    fn is_listening(&self, _port: u16) -> bool {
-        false
-    }
-    fn is_elevated(&self) -> bool {
-        false
     }
 }

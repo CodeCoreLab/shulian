@@ -35,11 +35,39 @@ async fn main() {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--port" => port = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--db" => db_path = PathBuf::from(args.next().unwrap_or_default()),
-            "--token" => token_override = args.next(),
+            "--port" => {
+                let raw = args.next().unwrap_or_default();
+                match raw.parse::<u16>() {
+                    Ok(v) => port = v,
+                    Err(_) => {
+                        eprintln!("--port 非法: {raw}（须为 0-65535 整数）");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--db" => match args.next() {
+                Some(v) if !v.is_empty() => db_path = PathBuf::from(v),
+                _ => {
+                    eprintln!("--db 需要一个非空路径参数");
+                    std::process::exit(2);
+                }
+            },
+            "--token" => match args.next() {
+                Some(v) if !v.is_empty() => token_override = Some(v),
+                _ => {
+                    eprintln!("--token 需要一个非空字符串参数");
+                    std::process::exit(2);
+                }
+            },
             "--open" => open_browser = true,
-            _ => {}
+            "--help" | "-h" => {
+                println!("用法: shulian-server [--port 0] [--db <path>] [--open] [--token <hex>]");
+                return;
+            }
+            other => {
+                eprintln!("未知参数: {other}（--help 查看用法）");
+                std::process::exit(2);
+            }
         }
     }
 
@@ -58,6 +86,7 @@ async fn main() {
         token: token.clone(),
         launcher: platform_launcher(),
         admin: platform_admin(),
+        on_settings_changed: None,
     });
 
     let (listener, addr) = match bind_loopback(port).await {
@@ -71,11 +100,29 @@ async fn main() {
     // 机器可读启动行：壳/脚本据此取 URL（token 只在 stdout，不进日志文件）
     println!("SHULIAN_URL {url}");
     if open_browser {
-        let _ = open_in_browser(&format!("http://{addr}/"));
+        // 必须带 #token=...：只打开 http://addr/ 会让页面拿不到令牌而停在「缺少会话令牌」页
+        let url_for_browser = url.clone();
+        if let Err(e) = open_in_browser(&url_for_browser) {
+            eprintln!("自动打开浏览器失败（请手动打开上方 SHULIAN_URL）: {e}");
+        }
     }
 
     let app = router(state);
-    if let Err(e) = axum::serve(listener, app).await {
+    let shutdown = async {
+        #[cfg(unix)]
+        {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async { if let Some(s) = &mut term { s.recv().await; } } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+    if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown).await {
         eprintln!("服务异常退出: {e}");
         std::process::exit(1);
     }

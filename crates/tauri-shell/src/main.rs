@@ -11,8 +11,8 @@
 //!   * esc_to_tray：页面初始化脚本监听 Esc 并通过 IPC 调 `hide_main_window` 隐藏窗口
 //!     （页面源是 http://127.0.0.1:<port>，非 Tauri 本地源 → 需 capability 声明 remote url +
 //!      该命令的允许权限，见 crates/tauri-shell/capabilities/default.json）
-//! - 启动时读库里的 options.* 并应用；设置页保存后由 `/api/settings` 回写，
-//!   壳在下次启动生效（与原版「改一项即持久化」的最终态一致；无需 IPC 通道）
+//! - 启动时读库里的 options.* 并应用；设置页保存后通过 on_settings_changed 回调实时同步到壳
+//!   （窗口置顶立即生效、托盘/自启行为立即更新，无需重启）
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -36,15 +36,31 @@ struct ServerInfo {
 }
 
 /// 壳需要的那部分窗口行为设置（读自库里的 options.*，缺失用默认值）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ShellOptions {
     close_to_tray: bool,
     minimize_to_tray: bool,
     /// Esc 隐藏到托盘（由页面初始化脚本转发到 hide_main_window 命令）
     esc_to_tray: bool,
     topmost: bool,
-    #[allow(dead_code)]
     auto_start: bool,
+}
+
+/// 运行期共享的窗口行为选项：设置页保存后实时更新，无需重启应用。
+/// 包成独立 struct 供 Tauri manage 与后台 HTTP 回调共享（避免每次按键/关窗去开 SQLite）。
+struct LiveOptions {
+    opts: std::sync::Mutex<ShellOptions>,
+}
+
+impl LiveOptions {
+    fn get(&self) -> ShellOptions {
+        self.opts.lock().map(|g| g.clone()).unwrap_or_else(|_| ShellOptions::default())
+    }
+    fn set(&self, o: ShellOptions) {
+        if let Ok(mut g) = self.opts.lock() {
+            *g = o;
+        }
+    }
 }
 
 impl Default for ShellOptions {
@@ -55,6 +71,18 @@ impl Default for ShellOptions {
             esc_to_tray: false,
             topmost: false,
             auto_start: false,
+        }
+    }
+}
+
+impl From<&shulian_core::settings::AppSettings> for ShellOptions {
+    fn from(s: &shulian_core::settings::AppSettings) -> Self {
+        Self {
+            close_to_tray: s.close_to_tray,
+            minimize_to_tray: s.minimize_to_tray,
+            esc_to_tray: s.esc_to_tray,
+            topmost: s.topmost,
+            auto_start: s.auto_start,
         }
     }
 }
@@ -76,20 +104,18 @@ fn load_shell_options(db_path: &std::path::Path) -> ShellOptions {
     match shulian_core::db::Database::open(db_path) {
         Ok(db) => {
             let s = shulian_core::settings::AppSettings::load(&db);
-            ShellOptions {
-                close_to_tray: s.close_to_tray,
-                minimize_to_tray: s.minimize_to_tray,
-                esc_to_tray: s.esc_to_tray,
-                topmost: s.topmost,
-                auto_start: s.auto_start,
-            }
+            ShellOptions::from(&s)
         }
         Err(_) => ShellOptions::default(),
     }
 }
 
 /// 在后台线程里起 axum 本地服务（tokio 运行时自建），返回 ServerInfo。
-fn start_local_server(db_path: std::path::PathBuf) -> Result<ServerInfo, String> {
+/// `on_settings` 在每次设置保存/导入备份成功后被调用（在 HTTP worker 线程触发）。
+fn start_local_server(
+    db_path: std::path::PathBuf,
+    on_settings: Option<Arc<dyn Fn(&shulian_core::settings::AppSettings) + Send + Sync>>,
+) -> Result<ServerInfo, String> {
     use shulian_server::{
         bind_loopback, generate_token, install_platform_hooks, platform_admin, platform_launcher,
         platform_protector, router, AppState,
@@ -105,6 +131,7 @@ fn start_local_server(db_path: std::path::PathBuf) -> Result<ServerInfo, String>
         token: token.clone(),
         launcher: platform_launcher(),
         admin: platform_admin(),
+        on_settings_changed: on_settings,
     });
 
     let (tx, rx) = mpsc::channel::<Result<(u16, String), String>>();
@@ -152,19 +179,32 @@ const ESC_INIT_SCRIPT: &str = r#"(() => {
   window.__SHULIAN_SHELL__ = true;
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-    const dlg = document.querySelector('sl-dialog[open]');
-    if (dlg) return;
-    try { window.__TAURI_INTERNALS__.invoke('hide_main_window'); } catch (_) {}
-  });
+    // 弹窗优先由 Shoelace 自己处理（含 CloseWatcher 在浏览器消费 Esc 的情况），不隐藏主窗口
+    if (document.querySelector('sl-dialog[open]')) return;
+    // 输入控件（含 sl-input 内部原生 input）里按 Esc 通常用于取消编辑/清空，不隐藏窗口
+    const path = (e.composedPath && e.composedPath()) || [];
+    for (const n of path) {
+      if (!n || !n.tagName) continue;
+      const tag = String(n.tagName).toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'SL-INPUT' || tag === 'SL-TEXTAREA' || tag === 'SL-SELECT') return;
+      if (n.isContentEditable) return;
+    }
+    try {
+      const p = window.__TAURI_INTERNALS__.invoke('hide_main_window');
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) {}
+  }, true);
 })();"#;
 
 /// 页面（ESC 监听）请求隐藏主窗口 → 隐藏到托盘。
 /// 只在 esc_to_tray 开启时生效（否则忽略，不报错）。
 #[tauri::command]
 fn hide_main_window<R: tauri::Runtime>(app: AppHandle<R>) {
-    let enabled = load_shell_options(&db_path()).esc_to_tray;
+    // 兼容真实运行时（state 已 manage）与 ACL 单测（MockRuntime 未 manage state）：未 manage 视为未开启
+    let enabled = app
+        .try_state::<Arc<LiveOptions>>()
+        .map(|s| s.get().esc_to_tray)
+        .unwrap_or(false);
     if !enabled {
         return;
     }
@@ -173,8 +213,15 @@ fn hide_main_window<R: tauri::Runtime>(app: AppHandle<R>) {
     }
 }
 
+/// 在主线程上应用窗口级设置（置顶立即生效）。
+fn apply_window_options<R: tauri::Runtime>(app: &AppHandle<R>, opts: &ShellOptions) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_always_on_top(opts.topmost);
+    }
+}
+
 /// 打开（或创建）主窗口。已存在则显示并聚焦。
-fn show_main_window(app: &AppHandle, info: &ServerInfo, opts: &ShellOptions) {
+fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>, info: &ServerInfo, opts: &ShellOptions) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.unminimize();
@@ -242,22 +289,22 @@ fn apply_auto_start(_enabled: bool) -> Result<(), String> {
     Err("当前平台不支持开机自启设置".into())
 }
 
-fn build_tray(app: &AppHandle, info: ServerInfo, opts: ShellOptions) -> tauri::Result<()> {
+fn build_tray<R: tauri::Runtime>(app: &AppHandle<R>, info: ServerInfo, live: Arc<LiveOptions>) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
 
     let info_for_menu = info.clone();
     let info_for_tray = info.clone();
-    let opts_for_menu = opts.clone();
-    let opts_for_tray = opts.clone();
+    let opts_for_menu = live.clone();
+    let opts_for_tray = live.clone();
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("枢联")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
-            "open" => show_main_window(app, &info_for_menu, &opts_for_menu),
+            "open" => show_main_window(app, &info_for_menu, &opts_for_menu.get()),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -268,7 +315,7 @@ fn build_tray(app: &AppHandle, info: ServerInfo, opts: ShellOptions) -> tauri::R
                 ..
             } = ev
             {
-                show_main_window(tray.app_handle(), &info_for_tray, &opts_for_tray);
+                show_main_window(tray.app_handle(), &info_for_tray, &opts_for_tray.get());
             }
         });
 
@@ -284,19 +331,46 @@ fn main() {
     let dbp = db_path();
     let opts = load_shell_options(&dbp);
     // 自启开关与计划任务实际状态对齐（启动时自愈：设置了却无任务 → 补建；未设置却有 → 删除）
-    let _ = apply_auto_start(opts.auto_start);
+    if let Err(e) = apply_auto_start(opts.auto_start) {
+        eprintln!("同步开机自启计划任务失败: {e}");
+    }
+
+    let live = Arc::new(LiveOptions { opts: std::sync::Mutex::new(opts.clone()) });
+
+    // 设置保存/备份导入后实时同步窗口行为（置顶/托盘/自启），无需重启应用。
+    // HTTP 回调在 tokio worker 线程跑：窗口 API 必须派发到主线程执行。
+    let app_handle_slot: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
+    let slot_cb = app_handle_slot.clone();
+    let live_cb = live.clone();
+    let on_settings: Arc<dyn Fn(&shulian_core::settings::AppSettings) + Send + Sync> =
+        Arc::new(move |s: &shulian_core::settings::AppSettings| {
+            let next = ShellOptions::from(s);
+            let prev = live_cb.get();
+            live_cb.set(next.clone());
+            if prev.auto_start != next.auto_start {
+                let en = next.auto_start;
+                std::thread::spawn(move || {
+                    if let Err(e) = apply_auto_start(en) {
+                        eprintln!("更新开机自启失败: {e}");
+                    }
+                });
+            }
+            if let Some(h) = slot_cb.lock().ok().and_then(|g| g.clone()) {
+                let h2 = h.clone();
+                let top_opts = next.clone();
+                let _ = h.run_on_main_thread(move || apply_window_options(&h2, &top_opts));
+            }
+        });
 
     // 1) 起本地服务（在任何窗口出现之前）
-    let info = match start_local_server(dbp) {
+    let info = match start_local_server(dbp, Some(on_settings)) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("本地服务启动失败: {e}");
             std::process::exit(1);
         }
     };
-    let info_for_setup = info.clone();
-    let opts_for_setup = opts.clone();
-    let opts_for_handler = opts.clone();
+    let live_for_handler = live.clone();
 
     let result = tauri::Builder::default()
         // 单实例：二次启动 → 聚焦已有主窗口（而不是再起一个服务）
@@ -307,31 +381,38 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        .manage(live)
         .setup(move |app| {
             let handle = app.handle().clone();
-            build_tray(&handle, info_for_setup.clone(), opts_for_setup.clone())?;
+            if let Ok(mut slot) = app_handle_slot.lock() {
+                *slot = Some(handle.clone());
+            }
+            let cur = app.state::<Arc<LiveOptions>>().get();
+            build_tray(&handle, info.clone(), Arc::clone(&app.state::<Arc<LiveOptions>>()))?;
             if !silent {
-                show_main_window(&handle, &info_for_setup, &opts_for_setup);
+                show_main_window(&handle, &info, &cur);
             }
             Ok(())
         })
         .on_window_event(move |window, event| match event {
             // 关闭窗口：按 close_to_tray 决定隐藏到托盘或真退出
             tauri::WindowEvent::CloseRequested { api, .. } => {
-                if opts_for_handler.close_to_tray {
+                if live_for_handler.get().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
+                } else {
+                    // close_to_tray 关闭时关窗即退出（确保内嵌 HTTP 服务不成为无窗口驻留进程）
+                    api.prevent_close();
+                    window.app_handle().exit(0);
                 }
             }
-            // 最小化：按 minimize_to_tray 决定是否藏进托盘
+            // 最小化：按 minimize_to_tray 决定是否藏进托盘（Windows 最小化时尺寸为 0x0）
             tauri::WindowEvent::Resized(size) => {
-                // Windows 最小化时尺寸为 0x0
-                if size.width == 0 && size.height == 0 && opts_for_handler.minimize_to_tray {
+                let minimized = window.is_minimized().unwrap_or(false) || (size.width == 0 && size.height == 0);
+                if minimized && live_for_handler.get().minimize_to_tray {
                     let _ = window.hide();
                 }
             }
-            // ESC 隐藏：页面初始化脚本监听 Esc → IPC `hide_main_window`（见 ESC_INIT_SCRIPT）；
-            // 这里无需处理键盘事件。
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![hide_main_window])

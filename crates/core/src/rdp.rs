@@ -104,7 +104,12 @@ impl RdpOptions {
         if t == ALL_DRIVES {
             return ALL_DRIVES.to_string();
         }
-        let ch = t.chars().next().unwrap_or(' ');
+        // 只接受首字符为 ASCII 字母，其余字符只能是盘符后缀符号（拒绝中文等非 ASCII 时按字节切片 panic 与参数注入）
+        let mut chars = t.chars();
+        let ch = chars.next().unwrap_or(' ');
+        if !ch.is_ascii_alphabetic() || !chars.all(|c| matches!(c, ':' | '\\' | ';' | '/')) {
+            return String::new();
+        }
         let up = ch.to_ascii_uppercase();
         if !up.is_ascii_uppercase() {
             return String::new();
@@ -241,14 +246,17 @@ impl Default for GlobalDefaults {
 /// 解析 `1920*1080` / `1920x1080`；任何不可解析值（含「全屏」）→ (None, None) 即全屏。
 pub fn parse_resolution(raw: &str) -> (Option<i32>, Option<i32>) {
     let t = raw.trim();
-    let mut it = t.split(|c| c == '*' || c == 'x' || c == 'X' || c == '×');
+    if t.is_empty() || t == "全屏" {
+        return (None, None);
+    }
+    let mut it = t.split(['*', 'x', 'X', '×']);
     let (Some(w), Some(h), None) = (it.next(), it.next(), it.next()) else {
         return (None, None);
     };
     let (Ok(w), Ok(h)) = (w.trim().parse::<i32>(), h.trim().parse::<i32>()) else {
         return (None, None);
     };
-    if w > 0 && h > 0 {
+    if (200..=16384).contains(&w) && (200..=16384).contains(&h) {
         (Some(w), Some(h))
     } else {
         (None, None)

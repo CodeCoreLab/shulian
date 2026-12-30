@@ -8,7 +8,6 @@
 //! - 只读状态查询**不走 helper**（`server_admin::status()` 直接读注册表/监听表，不触发 UAC）
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use shulian_core::platform::{LaunchError, LaunchResult, LocalServerAdmin, ServerStatus};
@@ -38,7 +37,28 @@ fn temp_dir() -> PathBuf {
     std::env::temp_dir().join("shulian-helper")
 }
 
-static SEQ: AtomicU32 = AtomicU32::new(0);
+/// 128-bit CSPRNG 随机串作为临时文件名：防同机低权限进程预占/篡改 req/out 路径。
+fn random_hex() -> String {
+    let mut b = [0u8; 16];
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+        let st = BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+        if st.0 < 0 {
+            // 兜底：系统时间 + 栈地址混合（仅极端 API 失败分支，正常不会走到）
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let a = (&b as *const _ as usize) as u128;
+            let mixed = (t ^ (a << 17)).to_le_bytes();
+            b[..16].copy_from_slice(&mixed[..16]);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b = t.to_le_bytes();
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 /// 调 helper 执行一个白名单请求（会触发 UAC）。
 pub fn call_helper(req: &HelperRequest) -> LaunchResult<HelperResponse> {
@@ -46,17 +66,17 @@ pub fn call_helper(req: &HelperRequest) -> LaunchResult<HelperResponse> {
     let dir = temp_dir();
     std::fs::create_dir_all(&dir)
         .map_err(|e| LaunchError(format!("创建临时目录失败: {e}")))?;
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let unique = format!("{}-{seq}-{nanos}", std::process::id());
+    let unique = format!("{}-{}", std::process::id(), random_hex());
     let req_path = dir.join(format!("req-{unique}.json"));
     let out_path = dir.join(format!("out-{unique}.json"));
     let req_json = serde_json::to_string(req)
         .map_err(|e| LaunchError(format!("序列化请求失败: {e}")))?;
-    std::fs::write(&req_path, &req_json)
+    // create_new：绝不覆盖任何已存在文件
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&req_path)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, req_json.as_bytes()))
         .map_err(|e| LaunchError(format!("写请求文件失败: {e}")))?;
 
     let params = format!(
@@ -65,26 +85,24 @@ pub fn call_helper(req: &HelperRequest) -> LaunchResult<HelperResponse> {
         out_path.display()
     );
     let run = runas_wait(&helper, &params, Duration::from_secs(180));
-    // 请求文件先删（响应文件读完再删）
     let _ = std::fs::remove_file(&req_path);
-    run?;
 
-    let raw = std::fs::read_to_string(&out_path).map_err(|e| {
+    // 若 helper 已经写出响应 JSON（含业务失败/IO 错误详情），优先把真实原因透传给用户
+    if let Ok(raw) = std::fs::read_to_string(&out_path) {
         let _ = std::fs::remove_file(&out_path);
-        LaunchError(format!(
-            "读取 helper 响应失败（可能被 UAC 取消或 helper 异常退出）: {e}"
-        ))
-    })?;
+        if let Ok(resp) = serde_json::from_str::<HelperResponse>(raw.trim()) {
+            return Ok(resp);
+        }
+    }
     let _ = std::fs::remove_file(&out_path);
-    serde_json::from_str::<HelperResponse>(raw.trim())
-        .map_err(|e| LaunchError(format!("helper 响应不是合法 JSON: {e}")))
+    run.map(|_| Err(LaunchError("提权 helper 未返回响应（可能异常退出或响应文件写入失败）".into())))?
 }
 
 #[cfg(windows)]
 fn runas_wait(exe: &std::path::Path, params: &str, timeout: Duration) -> LaunchResult<()> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, TerminateProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
@@ -119,9 +137,16 @@ fn runas_wait(exe: &std::path::Path, params: &str, timeout: Duration) -> LaunchR
         }
         let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
         let wait = WaitForSingleObject(info.hProcess, ms);
+        // WAIT_OBJECT_0 = 0；0x102 = WAIT_TIMEOUT
+        if wait.0 == 0x102 {
+            let _ = TerminateProcess(info.hProcess, 124);
+            let _ = WaitForSingleObject(info.hProcess, 5000);
+            let _ = CloseHandle(info.hProcess);
+            return Err(LaunchError("等待提权 helper 超时（已终止残留 helper 进程）".into()));
+        }
         if wait.0 != 0 {
             let _ = CloseHandle(info.hProcess);
-            return Err(LaunchError("等待提权 helper 超时".into()));
+            return Err(LaunchError(format!("等待提权 helper 失败（WaitForSingleObject 返回 {:#x}）", wait.0)));
         }
         let mut code: u32 = 0;
         let ok = GetExitCodeProcess(info.hProcess, &mut code);
@@ -129,7 +154,7 @@ fn runas_wait(exe: &std::path::Path, params: &str, timeout: Duration) -> LaunchR
         if ok.is_err() {
             return Err(LaunchError("读取 helper 退出码失败".into()));
         }
-        // helper 用非 0 退出码表示「协议/IO 级失败」；业务失败走响应文件 ok=false
+        // 非 0 退出码若已写出响应 JSON，由上层读响应文件里的具体错误；只有没写出响应时才报退出码
         if code != 0 {
             return Err(LaunchError(format!("helper 异常退出（退出码 {code}）")));
         }

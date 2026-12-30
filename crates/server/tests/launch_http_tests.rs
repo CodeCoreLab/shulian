@@ -26,6 +26,7 @@ fn state() -> Arc<AppState> {
         token: "tok".into(),
         launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
+        on_settings_changed: None,
     })
 }
 
@@ -190,6 +191,7 @@ async fn gate_blocks_business_routes_in_new_session() {
             token: "tok".into(),
             launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
             admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),
+            on_settings_changed: None,
         })
     };
 
