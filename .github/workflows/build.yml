@@ -101,9 +101,12 @@ jobs:
               test -f "$OUT/$f" || { echo "产物缺失: $OUT/$f"; exit 1; }
             done
             test -f "crates/tauri-shell/target/release/shulian.exe" || { echo "shell 产物缺失"; exit 1; }
-            # Tauri MSVC 构建会在 release 目录或 build 子目录放 WebView2Loader.dll，统一拷到 release 根便于打包
+            # WebView2Loader.dll 位于 target/<profile>/WebView2Loader.dll 或 build/webview2-com-sys/<hash>/out/x64/，统一拷到 release 根
             if [ ! -f "$OUT/WebView2Loader.dll" ]; then
-              WV2=$(ls crates/tauri-shell/target/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll 2>/dev/null | head -n 1 || true)
+              WV2=$(find crates/tauri-shell/target/release -type f -name WebView2Loader.dll -path "*/x64/*" 2>/dev/null | head -n 1 || true)
+              if [ -z "$WV2" ]; then
+                WV2=$(find crates/tauri-shell/target -type f -name WebView2Loader.dll -path "*/x64/*" 2>/dev/null | head -n 1 || true)
+              fi
               [ -n "$WV2" ] && cp "$WV2" "$OUT/WebView2Loader.dll" || true
             fi
             test -f "$OUT/WebView2Loader.dll" || { echo "WebView2Loader.dll 缺失"; exit 1; }
