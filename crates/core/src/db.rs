@@ -599,3 +599,13 @@ pub fn backup_export(db_path: &Path, target: &Path) -> Result<()> {
 pub fn backup_export_conn(db: &Database, target: &Path) -> Result<()> {
     db.vacuum_into(target)
 }
+
+/// 清理测试库文件及副文件（-wal/-shm/.db.bak），供本 crate 集成测试收尾调用。
+#[doc(hidden)]
+pub fn cleanup_test_files(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    let _ = std::fs::remove_file(format!("{}-wal", p.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", p.display()));
+    let _ = std::fs::remove_file(p.with_extension("db.bak"));
+    let _ = std::fs::remove_file(p.with_extension("db.import-check"));
+}

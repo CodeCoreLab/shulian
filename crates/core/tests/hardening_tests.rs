@@ -41,7 +41,7 @@ fn missing_id_is_not_found_error() {
     assert!(matches!(r.update_connection(999, &form("h", "")), Err(ServiceError::NotFound(_))));
     assert!(matches!(r.connection_credentials(999), Err(ServiceError::NotFound(_))));
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn master_locked_blocks_new_secret_but_allows_metadata_edit() {
     let _ = (&mut r, a);
     drop(r);
     drop(r2);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn partial_reorder_preserves_other_rows_positions_and_rejects_duplicates() {
     let after: Vec<i64> = r.db.load_all().unwrap().into_iter().map(|c| c.id).collect();
     assert_eq!(after, vec![ids[2], ids[1], ids[0], ids[3], ids[4]]);
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn group_override_reads_csharp_pascalcase_and_writes_pascalcase() {
     assert!(raw.contains("\"RedirectLocalDrive\":false"), "落盘 PascalCase 供 C# 读取: {raw}");
     assert_eq!(db.group_override_names().unwrap().len(), 1);
     drop(db);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn migration_handles_partial_columns_and_repair_flag() {
     assert_eq!(all[0].protocol, "rdp", "部分迁移的库必须补齐 Protocol 列");
     assert_eq!(db.get_setting(keys::SCHEMA_VERSION).unwrap().as_deref(), Some("2"));
     drop(db);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -183,11 +183,11 @@ fn pre_import_db_bak_contains_uncommitted_checkpoint_wal_rows() {
         let bak = Database::open(&bak_p).unwrap();
         assert_eq!(bak.load_all().unwrap().len(), 3, ".db.bak 必须包含 WAL 中的全部已提交数据");
         drop(bak);
-        let _ = std::fs::remove_file(&bak_p);
-        let _ = std::fs::remove_file(snap);
+        shulian_core::db::cleanup_test_files(&bak_p);
+        shulian_core::db::cleanup_test_files(&snap);
     }
     for p in [live_p, src_p] {
-        let _ = std::fs::remove_file(&p);
+        shulian_core::db::cleanup_test_files(&p);
         let _ = std::fs::remove_file(p.with_extension("db-wal"));
         let _ = std::fs::remove_file(p.with_extension("db-shm"));
     }
@@ -213,7 +213,7 @@ fn resolution_normalization_rules() {
     assert_eq!(s.advanced.audio_mode, 2);
     assert_eq!(s.advanced.auth_level, 2);
     drop(db);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]

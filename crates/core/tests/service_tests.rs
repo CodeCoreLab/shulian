@@ -8,7 +8,7 @@ fn repo(tag: &str) -> (Repo, std::path::PathBuf) {
     let mut p = std::env::temp_dir();
     // 每个用例独立库文件：共用同一路径会互相污染（本次已实测踩坑）
     p.push(format!("shulian-svc-{}-{}-{}.db", tag, std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
     let protector = AesLocalProtector::new("machine-test-001", "L1$");
     (Repo::new(db, Box::new(protector)), p)
@@ -37,7 +37,7 @@ fn create_encrypts_and_roundtrips() {
     let (_, plain) = r.connection_credentials(item.id).unwrap();
     assert_eq!(plain, "P@ssw0rd");
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn update_with_empty_secret_keeps_old_cipher() {
     assert_eq!(updated.host, "10.0.0.10");
     assert_eq!(r.connection_credentials(item.id).unwrap().1, "keep-me");
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn master_secret_reencrypts_all_and_blocks_when_locked() {
     let _ = b;
     drop(r);
     drop(r2);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn wrong_master_does_not_unlock() {
     assert!(!r.unlock_master("wrong"));
     assert!(r.unlock_master("right"));
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn validation_and_whitelist() {
     assert!(r.set_setting("master.key.verifier", "x").is_err());
     assert!(r.set_setting("options.sort_mode", "recent").is_ok());
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -127,5 +127,5 @@ fn reorder_rejects_unknown_id() {
     assert!(r.reorder(&[a.id, 9999]).is_err());
     assert!(r.reorder(&[a.id]).is_ok());
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }

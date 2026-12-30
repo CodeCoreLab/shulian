@@ -23,8 +23,7 @@ fn tmp_db(tag: &str) -> std::path::PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut p = std::env::temp_dir();
     p.push(format!("shulian-feat-{tag}-{}-{n}.db", std::process::id()));
-    let _ = std::fs::remove_file(&p);
-    p
+        p
 }
 
 /// 记录每次 launch 的参数（拿 RdpOptions 断言 .rdp 高级项与分组覆盖是否生效）。
@@ -62,8 +61,29 @@ fn state_with(db_path: &std::path::Path, token: &str, launcher: Arc<RecordingLau
     })
 }
 
-fn app_with(path: &std::path::Path, launcher: Arc<RecordingLauncher>) -> Router {
-    router(state_with(path, "tok", launcher))
+/// 包装 Router 的测试夹具：析构时先释放内部 AppState/Repo（关闭 SQLite 连接），再删测试库文件。
+/// 避免 Windows 上句柄未关导致 remove_file 静默失败留下垃圾文件。
+struct TestApp {
+    router: Option<Router>,
+    paths: Vec<std::path::PathBuf>,
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        self.router.take();
+        for p in &self.paths {
+            shulian_core::db::cleanup_test_files(p);
+        }
+    }
+}
+
+impl std::ops::Deref for TestApp {
+    type Target = Router;
+    fn deref(&self) -> &Router { self.router.as_ref().unwrap() }
+}
+
+fn app_with(path: &std::path::Path, launcher: Arc<RecordingLauncher>) -> TestApp {
+    TestApp { router: Some(router(state_with(path, "tok", launcher))), paths: vec![path.to_path_buf()] }
 }
 
 async fn req(app: &Router, method: &str, uri: &str, body: Option<&str>) -> (StatusCode, String) {
@@ -177,8 +197,7 @@ async fn settings_full_payload_roundtrip_and_patch_semantics() {
     assert_eq!(code, StatusCode::BAD_REQUEST);
     let d4 = json_of(&app, "GET", "/api/settings", None).await["defaults"].clone();
     assert_eq!(d4["advanced"]["ColorDepth"], 32, "被拒请求不得改库");
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn rdp_export_reflects_advanced_and_group_override() {
@@ -248,8 +267,7 @@ async fn rdp_export_reflects_advanced_and_group_override() {
     // 基础键仍在
     assert_eq!(lines[0], "full address:s:10.0.0.8:3389");
     assert!(lines.contains(&"drivestoredirect:s:D:\\;".into()));
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn connect_writes_last_connected_and_recent_sort_applies() {
@@ -289,8 +307,7 @@ async fn connect_writes_last_connected_and_recent_sort_applies() {
     assert_eq!(code, StatusCode::BAD_GATEWAY);
     let list: Vec<serde_json::Value> = json_of(&app, "GET", "/api/connections", None).await.as_array().unwrap().clone();
     assert_eq!(list.iter().find(|c| c["host"] == "a.local").unwrap()["last_connected_at"], 0);
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn master_password_set_change_remove_flow() {
@@ -350,8 +367,7 @@ async fn master_password_set_change_remove_flow() {
     // 解锁后仍可连接（L1$ 本机密钥）
     let (code, _) = req(&app2, "POST", "/api/connections/1/connect", None).await;
     assert_eq!(code, StatusCode::OK);
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn batch_connect_and_repair_credential() {
@@ -391,8 +407,7 @@ async fn batch_connect_and_repair_credential() {
     assert_eq!(v["cleared"], false);
     assert_eq!(v["ok"], false);
     assert!(v["message"].as_str().unwrap().contains("a.local"));
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn new_routes_require_token() {
@@ -418,8 +433,7 @@ async fn new_routes_require_token() {
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{m} {uri}");
     }
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 
 #[tokio::test]
@@ -477,8 +491,7 @@ async fn backup_export_and_import_roundtrip_via_http() {
     let (code, _) = post_raw(&app_b, "/api/backup/import", "bad", backup_bytes.clone()).await;
     assert_eq!(code, StatusCode::UNAUTHORIZED);
 
-    let _ = std::fs::remove_file(&p);
-    let _ = std::fs::remove_file(&p2);
+        shulian_core::db::cleanup_test_files(&p2);
 }
 
 #[tokio::test]
@@ -521,8 +534,8 @@ async fn backup_import_resets_master_and_launch_gate() {
     assert_eq!(code, StatusCode::OK);
     assert_eq!(launcher.calls.lock().unwrap().last().unwrap().secret, "pw-m");
 
-    let _ = std::fs::remove_file(&p_src);
-    let _ = std::fs::remove_file(&p_dst);
+    shulian_core::db::cleanup_test_files(&p_src);
+    shulian_core::db::cleanup_test_files(&p_dst);
 }
 
 /// 发原始字节请求体（非 JSON），返回 (状态码, 响应字节)。
@@ -564,8 +577,7 @@ async fn master_locked_connect_returns_409_code_master_locked() {
     // 未解锁时写入新密码也是 400（提示解锁），不是 423（不能误触启动门禁框）
     let (code, _) = req(&app2, "POST", "/api/connections", Some(r#"{"host":"x.local","secret":"p"}"#)).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn update_and_connect_missing_id_return_404() {
@@ -577,8 +589,7 @@ async fn update_and_connect_missing_id_return_404() {
     assert_eq!(code, StatusCode::NOT_FOUND);
     let (code, _) = req(&app, "GET", "/api/connections/8888/rdp", None).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn settings_route_triggers_change_hook_and_validates_resolution() {
@@ -612,8 +623,7 @@ async fn settings_route_triggers_change_hook_and_validates_resolution() {
     let (code, body) = req(&app, "POST", "/api/local-rdp/port", Some(r#"{"port":70000}"#)).await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
     assert!(body.contains("端口范围"), "{body}");
-    let _ = std::fs::remove_file(&p);
-}
+    }
 
 #[tokio::test]
 async fn group_list_endpoint_and_case_insensitive_override() {
@@ -634,5 +644,4 @@ async fn group_list_endpoint_and_case_insensitive_override() {
     // 全继承清除
     req(&app, "PUT", "/api/groups/PROD", Some(r#"{}"#)).await;
     assert_eq!(json_of(&app, "GET", "/api/groups", None).await.as_array().unwrap().len(), 0);
-    let _ = std::fs::remove_file(&p);
-}
+    }

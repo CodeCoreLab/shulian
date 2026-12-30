@@ -6,7 +6,7 @@ use shulian_core::model::{ConnectionItem, GroupOptions};
 fn temp_path(name: &str) -> std::path::PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!("shulian-test-{}-{}.db", name, std::process::id()));
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
     p
 }
 
@@ -37,7 +37,7 @@ fn open_fresh_db_and_roundtrip() {
     assert!(db.load_all().unwrap().is_empty());
 
     drop(db);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn settings_and_group_override() {
     db.set_group_override("测试组", Some(&GroupOptions::default())).unwrap();
     assert!(db.get_group_override("测试组").unwrap().is_none());
     drop(db);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn backup_export_then_import_roundtrip() {
     }
 
     for f in [p, out, restored] {
-        let _ = std::fs::remove_file(&f);
+        shulian_core::db::cleanup_test_files(&f);
     }
 }
 
@@ -102,8 +102,8 @@ fn import_rejects_non_sqlite_file() {
     std::fs::write(&bad, b"not a sqlite file at all").unwrap();
     let mut db = Database::open(&dst).unwrap();
     assert!(db.replace_from_backup(&bad).is_err());
-    let _ = std::fs::remove_file(&dst);
-    let _ = std::fs::remove_file(&bad);
+    shulian_core::db::cleanup_test_files(&dst);
+    shulian_core::db::cleanup_test_files(&bad);
 }
 
 
@@ -135,9 +135,9 @@ fn replace_from_backup_swaps_live_db_and_keeps_usable() {
     db.insert(&mut again).unwrap();
     assert_eq!(db.load_all().unwrap().len(), 2);
     drop(db);
-    let _ = std::fs::remove_file(&live);
-    let _ = std::fs::remove_file(&src);
-    let _ = std::fs::remove_file(&snapshot);
+    shulian_core::db::cleanup_test_files(&live);
+    shulian_core::db::cleanup_test_files(&src);
+    shulian_core::db::cleanup_test_files(&snapshot);
 }
 
 #[test]
@@ -153,6 +153,6 @@ fn replace_from_backup_rejects_bad_file_without_touching_live() {
     assert!(db.replace_from_backup(&bad).is_err());
     assert_eq!(db.load_all().unwrap()[0].host, "keep-me.example", "坏文件不能动原库");
     drop(db);
-    let _ = std::fs::remove_file(&live);
-    let _ = std::fs::remove_file(&bad);
+    shulian_core::db::cleanup_test_files(&live);
+    shulian_core::db::cleanup_test_files(&bad);
 }

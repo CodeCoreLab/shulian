@@ -13,12 +13,34 @@ use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
 static SEQ: AtomicU32 = AtomicU32::new(0);
+/// 包装 Router 的测试夹具：析构时先释放内部 AppState/Repo（关闭 SQLite 连接），再删测试库文件。
+/// 避免 Windows 上句柄未关导致 remove_file 静默失败留下垃圾文件。
+struct TestApp {
+    router: Option<Router>,
+    paths: Vec<std::path::PathBuf>,
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        self.router.take();
+        for p in &self.paths {
+            shulian_core::db::cleanup_test_files(p);
+        }
+    }
+}
+
+impl std::ops::Deref for TestApp {
+    type Target = Router;
+    fn deref(&self) -> &Router { self.router.as_ref().unwrap() }
+}
+
+
 
 fn state() -> Arc<AppState> {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut p = std::env::temp_dir();
     p.push(format!("shulian-lhttp-{}-{}.db", std::process::id(), n));
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
     let protector = AesLocalProtector::new("machine-test-003", "L1$");
     Arc::new(AppState {
@@ -31,8 +53,10 @@ fn state() -> Arc<AppState> {
     })
 }
 
-fn app() -> Router {
-    router(state())
+fn app() -> TestApp {
+    let st = state();
+    let p = st.repo.lock().unwrap().db.path().to_path_buf();
+    TestApp { router: Some(router(st)), paths: vec![p] }
 }
 
 async fn jreq(app: &Router, method: &str, uri: &str, token: Option<&str>, body: Option<&str>) -> axum::response::Response {
@@ -74,6 +98,7 @@ async fn launch_set_then_state_reports_configured() {
     assert_eq!(v["launch_locked_seconds"], 0);
 }
 
+
 #[tokio::test]
 async fn launch_unlock_wrong_then_right() {
     let app = app();
@@ -110,6 +135,7 @@ async fn launch_unlock_wrong_then_right() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+
 #[tokio::test]
 async fn launch_set_requires_old_when_already_configured() {
     let app = app();
@@ -141,6 +167,7 @@ async fn launch_set_requires_old_when_already_configured() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+
 #[tokio::test]
 async fn launch_routes_require_token() {
     let app = app();
@@ -149,6 +176,7 @@ async fn launch_routes_require_token() {
     let resp = jreq(&app, "POST", "/api/launch/set", None, Some(r#"{"new_secret":"x"}"#)).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
 
 #[tokio::test]
 async fn local_rdp_without_platform_reports_error() {
@@ -176,6 +204,7 @@ async fn local_rdp_without_platform_reports_error() {
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
 }
 
+
 /// 门禁生效的最关键一条：配置启动密码 → 重开进程（新 Repo）→ 业务接口 423，只有 state/launch 放行。
 #[tokio::test]
 async fn gate_blocks_business_routes_in_new_session() {
@@ -183,7 +212,7 @@ async fn gate_blocks_business_routes_in_new_session() {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let mut p = std::env::temp_dir();
     p.push(format!("shulian-lhttp-gate-{}-{}.db", std::process::id(), n));
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 
     let mk = |path: std::path::PathBuf| -> Arc<AppState> {
         let db = Database::open(&path).unwrap();
@@ -236,5 +265,7 @@ async fn gate_blocks_business_routes_in_new_session() {
     let resp = jreq(&app2, "GET", "/api/connections", Some("tok"), None).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let _ = std::fs::remove_file(&p);
+    drop(app2);
+    shulian_core::db::cleanup_test_files(&p);
 }
+

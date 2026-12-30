@@ -16,7 +16,7 @@ fn repo(tag: &str) -> (Repo, std::path::PathBuf) {
             .unwrap()
             .as_nanos()
     ));
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
     (Repo::new(db, Box::new(AesLocalProtector::new("m-l", "L1$"))), p)
 }
@@ -29,7 +29,7 @@ fn no_secret_means_gate_open() {
     assert!(!r.launch_secret_configured());
     assert!(r.launch_gate_open());
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn configure_then_gate_closed_until_unlock() {
     assert_eq!(r2.unlock_launch("open-sesame", T0), LaunchUnlock::Ok);
     assert!(r2.launch_gate_open());
     drop(r2);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn five_failures_lock_and_persist_across_restart() {
     assert_eq!(r2.unlock_launch("right-pw", T0 + 61), LaunchUnlock::Ok);
     assert_eq!(r2.launch_locked_remaining(T0 + 61), 0);
     drop(r2);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn failures_accumulate_after_lock_expiry() {
     t += 61;
     assert_eq!(r.unlock_launch("bad", t), LaunchUnlock::Locked { seconds: 120 });
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn change_and_remove_require_old_secret() {
     assert!(!r.launch_secret_configured());
     assert!(r.launch_gate_open());
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
 
 #[test]
@@ -128,5 +128,5 @@ fn empty_secret_rejected() {
     let (mut r, p) = repo("empty");
     assert!(r.set_launch_secret("", None, T0).is_err());
     drop(r);
-    let _ = std::fs::remove_file(&p);
+    shulian_core::db::cleanup_test_files(&p);
 }
