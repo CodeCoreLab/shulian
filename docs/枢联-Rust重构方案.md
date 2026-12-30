@@ -300,3 +300,29 @@ shulian-rs/
 - Linux 跳板机 `139.199.174.201`：原生 release 编译 + core/platform-linux 单测 + hardening + 新二进制冒烟/API + UI 分段（14+5）通过；测试机 `10.129.145.20`：真 xrdp 改端口/启停/回滚回归通过。
 - CI：run `52664199075`、`52661747218`、`52670522237`、`52672706054` 四个 job（test + 3 平台 build）全绿。
 
+## 15. 更新链补全与发布打包（2026-12-30 下午，commit `5569d40` / `5ed19cc`）
+
+### 15.1 新查出的缺陷与修复
+
+1. **更新器只管下载不管拉起/关进程**：Rust 版 `StarCodeDevUpdater.exe` 未使用 `cfg.executable`、`launch_on_start`、`processes`，既不启动主程序，也不在覆盖前关闭已运行进程（`shulian.exe` 关窗默认只进托盘，不退出进程会导致覆盖失败）。
+   修复：新增 `crates/updater/src/proc.rs`（`launch_app` / `close_app` / `path_under_dir`），安装前先向安装目录内目标进程发 `WM_CLOSE`（6s 宽限）再 `TerminateProcess` 兜底；只处理 exe 实际路径位于安装目录内的进程，不误杀别处同名程序。升级完成后由安装阶段拉起 `StarCodeDevUpdater.exe`，再自动拉起新版 `shulian.exe`。
+2. **NSIS `/D=` 含空格被忽略**：`std::process::Command::arg` 自动给含空格参数加双引号，NSIS 约定 `/D=` 不能带引号，导致带空格路径被忽略、误装默认目录。修复：Windows 改用 `CommandExt::raw_arg` 原样拼接。
+3. **卸载/升级按 `payload-manifest.txt` 删文件失效**：Python `write_text` 在 Windows 把 `\n` 写成 CRLF，NSIS `StrCpy $1 $1 -1` 只砍掉 `\r`，删的是不存在的带 CR 文件名。修复：脚本强制 `write_bytes` 写 LF；NSIS 同时剥离尾部 `\r`/`\n`，并在卸载时清理 `payload-manifest.txt`。
+4. **CI 产物文件名与运行时契约不符**：`helper_client.rs` 固定找同目录 `shulian-helper.exe`，CI 原 `dist` 拷贝名是 `shulian-helper-win-x64.exe` 且未带 `WebView2Loader.dll`。修复：CI 组装 `dist/runtime/`（全部为运行时真实文件名）并纳入安装包/便携 zip。
+5. **多实例/无黑框**：更新器 release 改 `windows_subsystem = "windows"`（无黑框），CLI 诊断模式 `AttachConsole` 回显；常驻模式加 `Local\StarCodeDev.<tool_id>` 命名互斥；新增 `--once`（查一次有新版就装）；`--check` 纯诊断不安装。
+
+### 15.2 隔离与发布参数
+
+- `tool_id=shulian`：安装目录 `%LOCALAPPDATA%\StarCodeDev\shulian`、日志目录、单实例互斥均独立于原版 `xmdesktop`；`processes` 默认 `["shulian.exe", "shulian-server.exe"]`（只关安装目录内进程，不会关掉旧版 `枢联.exe`）。
+- 默认发布仓库 `CodeCoreLab/shulian`，`asset_prefix=shulian`，清单文件 `xmdesktop` 公钥沿用现有 Ed25519 公钥。
+- 正式签名发布需先在 `CodeCoreLab/shulian` 添加 `STARCODEDEV_SIGNING_PRIVATE_KEY` Secret（对应公钥的 32 字节 Base64 私钥）；在此之前手动触发 CI 默认 `sign_release=false`（dry-run，产未签名安装包与 zip，挂 `test-build-<run_id>` 预发布 Release，不会被更新器当成正式 latest）。
+
+### 15.3 验证
+
+- `cargo test --workspace`：**120/120 通过**；`cargo clippy --workspace --all-targets -D warnings`：0 警告。
+- 新增测试：`close_app` 真进程测试（安装目录 A 进程被关闭、目录 B 同名进程保留）+ `proc` 3 项单测。
+- **真实端到端自动升级**（带空格安装路径 `inst space`、一次性 Ed25519 密钥签名、本地 HTTP 提供 v1.0.1 包）：
+  v1 静默安装 → 启动常驻更新器自动拉起 v1 业务进程 → 发现 v1.0.1 → 验签+SHA-256 下载 → 关闭业务进程与更新守护 → NSIS `/S` 覆盖（含清理 v1 专属 `old-only.dll`）→ 自动拉起新版更新器与 v2 业务进程 → `data.db` 用户表数据完整保留。全部断言通过。
+- 卸载实测：应用文件、`Uninstall.exe`、`payload-manifest.txt` 全部删除，`data.db` 等用户数据保留。
+- 本机老库实测：桌面原版 `data.db`（含 1 条 `D1$` 密文连接 `ris-yw.gf.com.cn:3389`）用 Rust server 读取、改备注（密码留空）、导出 `.rdp` 全部正常，原 `D1$` 密文逐字节保留。
+

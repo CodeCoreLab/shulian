@@ -203,6 +203,18 @@ jobs:
             Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
           }
 
+      - name: 安装 NSIS（仅 win-x64，打包安装包需要 makensis）
+        if: matrix.rid == 'win-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v makensis >/dev/null 2>&1; then echo "makensis: $(command -v makensis)"; exit 0; fi
+          for p in "/c/Program Files (x86)/NSIS/makensis.exe" "/c/Program Files/NSIS/makensis.exe"; do
+            if [ -f "$p" ]; then echo "makensis: $p"; exit 0; fi
+          done
+          choco install nsis -y --no-progress --limit-output
+          ls "/c/Program Files (x86)/NSIS/makensis.exe"
+
       - name: 打包安装包 / 便携 zip / 更新清单（仅 win-x64）
         if: matrix.rid == 'win-x64'
         shell: bash

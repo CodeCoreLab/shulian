@@ -37,6 +37,22 @@ SHULIAN_DB=/tmp/x.db ./target/debug/shulian-server.exe --port 0   # stdout 打 S
 - 本机没装 MSVC Build Tools：`tauri-shell`（Tauri 2 官方仅支持 MSVC）走 CI windows-latest 构建；
   `cargo build -p shulian-shell` 在本机会在链接期失败，属预期。
 
+## 发布打包与自动更新（无 .NET 依赖）
+
+- 打包脚本：`scripts/release_package.py`（调用 NSIS `scripts/installer.nsi`），一次产出：
+  - `shulian-<ver>-setup.exe`：NSIS 安装包，装到 `%LOCALAPPDATA%\StarCodeDev\shulian`（默认无需管理员），快捷方式指向 `StarCodeDevUpdater.exe`。
+  - `shulian-<ver>-win-x64.zip`：便携包，解压即用（含 `shulian.exe`/`shulian-server.exe`/`shulian-helper.exe`/`StarCodeDevUpdater.exe`/`WebView2Loader.dll`/`update-config.json`）。
+  - `update.json` + `update.json.sig`：更新清单与 Ed25519 签名（未给 `--private-key` 时只出未签名 dry-run 包）。
+- 更新器约定：`tool_id=shulian`（与原 `xmdesktop` 安装目录、配置、单实例互斥相互隔离）。常驻模式会按 `update-config.json` 拉起 `executable`（`shulian.exe`），发现新版本时先关闭安装目录内同名进程再静默安装并重启；`--check` 仅诊断不安装，`--once` 查一次有更新就装。
+- 本机手动打包示例：
+  ```bash
+  mkdir -p dist/runtime
+  cp target/release/{StarCodeDevUpdater,shulian-helper,shulian-server}.exe dist/runtime/
+  cp crates/tauri-shell/target/release/{shulian.exe,WebView2Loader.dll} dist/runtime/
+  python scripts/release_package.py --version 0.1.0 --output-dir dist/release --payload-dir dist/runtime --no-shortcuts
+  ```
+- CI：`.github/workflows/build.yml` 每次 push 自动构建并打未签名测试包（上传为 workflow artifact `dist-win-x64`）；手动触发时勾选 `sign_release=true` 才会读取 Secret `STARCODEDEV_SIGNING_PRIVATE_KEY` 签名并发布正式 `v<version>` Release（需先在 `CodeCoreLab/shulian` 配置该 Secret，值为 `public_key` 对应的 32 字节 Base64 Ed25519 私钥）。
+
 ## 安全边界
 
 - 服务只绑 `127.0.0.1`；所有 `/api/*` 要求 `X-Shulian-Token`（常量时间比较）；UI 从 URL fragment 取 token

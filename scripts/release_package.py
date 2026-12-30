@@ -63,6 +63,12 @@ def find_makensis(explicit: str | None) -> Path:
     for c in candidates:
         if c.is_file():
             return c
+    # choco 的 nsis 包有时放在 lib\nsis\tools\NSIS 下
+    for extra in [Path(r"C://ProgramData//chocolatey//lib"), Path(os.environ.get("USERPROFILE", "")) / "AppData/Local/Microsoft/WinGet/Packages"]:
+        if extra.is_dir():
+            hits = sorted(extra.rglob("makensis.exe"))
+            if hits:
+                return hits[0]
     raise SystemExit("找不到 makensis.exe（请通过 --makensis 指定路径）")
 
 
