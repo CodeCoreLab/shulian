@@ -192,7 +192,7 @@ mod tests {
             tool_id: "shulian".into(),
             tool_name: "Tolink".into(),
             version: "1.0.0".into(),
-            repository: "CodeCoreLab/shulian".into(),
+            repository: "CodeCoreLab/tolink".into(),
             asset_prefix: "shulian".into(),
             executable: "shulian.exe".into(),
             arguments: vec![],

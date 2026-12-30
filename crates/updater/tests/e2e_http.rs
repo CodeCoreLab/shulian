@@ -70,7 +70,7 @@ fn cfg(pk_b64: &str) -> ToolConfig {
         tool_id: "shulian".into(),
         tool_name: "Tolink".into(),
         version: "1.0.0".into(),
-        repository: "CodeCoreLab/xmtool".into(),
+        repository: "CodeCoreLab/tolink-dotnet".into(),
         asset_prefix: "shulian".into(),
         executable: "shulian-server.exe".into(),
         arguments: vec![],
@@ -104,23 +104,23 @@ fn fixture(version: &str, payload: Vec<u8>) -> Fixture {
         asset: format!("shulian-{version}-setup.exe"),
         sha256: sha,
         size: payload.len() as u64,
-        repository: "CodeCoreLab/xmtool".into(),
+        repository: "CodeCoreLab/tolink-dotnet".into(),
         tag: format!("v{version}"),
     };
     let sig = sk.sign(&manifest.signing_payload());
     let sig_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sig.to_bytes());
     let routes = vec![
         (
-            "/CodeCoreLab/xmtool/releases/latest/download/update.json".to_string(),
+            "/CodeCoreLab/tolink-dotnet/releases/latest/download/update.json".to_string(),
             serde_json::to_vec(&manifest).unwrap(),
         ),
         (
-            "/CodeCoreLab/xmtool/releases/latest/download/update.json.sig".to_string(),
+            "/CodeCoreLab/tolink-dotnet/releases/latest/download/update.json.sig".to_string(),
             sig_b64.into_bytes(),
         ),
         (
             format!(
-                "/CodeCoreLab/xmtool/releases/download/v{version}/shulian-{version}-setup.exe"
+                "/CodeCoreLab/tolink-dotnet/releases/download/v{version}/shulian-{version}-setup.exe"
             ),
             payload.clone(),
         ),
@@ -203,11 +203,11 @@ fn e2e_follows_relative_redirects_and_rejects_downgrade_and_loops() {
         &base64::engine::general_purpose::STANDARD,
         f.sk.verifying_key().as_bytes(),
     );
-    let pkg_rel = "/CodeCoreLab/xmtool/releases/v1.0.3/shulian-1.0.3-setup.exe".to_string();
+    let pkg_rel = "/CodeCoreLab/tolink-dotnet/releases/v1.0.3/shulian-1.0.3-setup.exe".to_string();
     let orig_asset =
-        "/CodeCoreLab/xmtool/releases/download/v1.0.3/shulian-1.0.3-setup.exe".to_string();
-    let orig_json = "/CodeCoreLab/xmtool/releases/latest/download/update.json".to_string();
-    let orig_sig = "/CodeCoreLab/xmtool/releases/latest/download/update.json.sig".to_string();
+        "/CodeCoreLab/tolink-dotnet/releases/download/v1.0.3/shulian-1.0.3-setup.exe".to_string();
+    let orig_json = "/CodeCoreLab/tolink-dotnet/releases/latest/download/update.json".to_string();
+    let orig_sig = "/CodeCoreLab/tolink-dotnet/releases/latest/download/update.json.sig".to_string();
 
     // 1) 三类 Location 混合：../ 相对路径、绝对路径、同目录裸文件名
     let redirects = vec![
@@ -224,7 +224,7 @@ fn e2e_follows_relative_redirects_and_rejects_downgrade_and_loops() {
         vec![
             ("/mirror/update.json".to_string(), serde_json::to_vec(&f.manifest).unwrap()),
             (
-                "/CodeCoreLab/xmtool/releases/latest/download/sig-real".to_string(),
+                "/CodeCoreLab/tolink-dotnet/releases/latest/download/sig-real".to_string(),
                 sig_b64,
             ),
             (pkg_rel, f.payload.clone()),
@@ -320,7 +320,7 @@ fn close_app_only_terminates_processes_inside_install_dir() {
         tool_id: "shulian".into(),
         tool_name: "Tolink".into(),
         version: "1.0.0".into(),
-        repository: "CodeCoreLab/shulian".into(),
+        repository: "CodeCoreLab/tolink".into(),
         asset_prefix: "shulian".into(),
         executable: "app-under-test.exe".into(),
         arguments: vec![],

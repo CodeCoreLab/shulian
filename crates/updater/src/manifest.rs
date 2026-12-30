@@ -186,7 +186,7 @@ mod tests {
             tool_id: "shulian".into(),
             tool_name: "Tolink".into(),
             version: version.into(),
-            repository: "CodeCoreLab/xmtool".into(),
+            repository: "CodeCoreLab/tolink-dotnet".into(),
             asset_prefix: "shulian".into(),
             executable: "shulian-server.exe".into(),
             arguments: vec![],
@@ -214,7 +214,7 @@ mod tests {
             asset: format!("shulian-{version}-setup.exe"),
             sha256: "a".repeat(64),
             size: 12345,
-            repository: "CodeCoreLab/xmtool".into(),
+            repository: "CodeCoreLab/tolink-dotnet".into(),
             tag: format!("v{version}"),
         }
     }

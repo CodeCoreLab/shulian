@@ -314,8 +314,8 @@ shulian-rs/
 ### 15.2 隔离与发布参数
 
 - `tool_id=shulian`：安装目录 `%LOCALAPPDATA%\StarCodeDev\shulian`、日志目录、单实例互斥均独立于原版 `xmdesktop`；`processes` 默认 `["shulian.exe", "shulian-server.exe"]`（只关安装目录内进程，不会关掉旧版 `枢联.exe`）。
-- 默认发布仓库 `CodeCoreLab/shulian`，`asset_prefix=shulian`，清单文件 `xmdesktop` 公钥沿用现有 Ed25519 公钥。
-- 正式签名发布需先在 `CodeCoreLab/shulian` 添加 `STARCODEDEV_SIGNING_PRIVATE_KEY` Secret（对应公钥的 32 字节 Base64 私钥）；在此之前手动触发 CI 默认 `sign_release=false`（dry-run，产未签名安装包与 zip，挂 `test-build-<run_id>` 预发布 Release，不会被更新器当成正式 latest）。
+- 默认发布仓库 `CodeCoreLab/tolink`，`asset_prefix=shulian`，清单文件 `xmdesktop` 公钥沿用现有 Ed25519 公钥。
+- 正式签名发布需先在 `CodeCoreLab/tolink` 添加 `STARCODEDEV_SIGNING_PRIVATE_KEY` Secret（对应公钥的 32 字节 Base64 私钥）；在此之前手动触发 CI 默认 `sign_release=false`（dry-run，产未签名安装包与 zip，挂 `test-build-<run_id>` 预发布 Release，不会被更新器当成正式 latest）。
 
 ### 15.3 验证
 

@@ -32,7 +32,7 @@ import sys
 import tempfile
 import zipfile
 
-DEFAULT_PUBLIC_KEY = "kaTiXTvf+Llh4ph17auDvGmud80WBLU245h6hNFPYV4="  # 与 xmtool 发布公钥一致
+DEFAULT_PUBLIC_KEY = "kaTiXTvf+Llh4ph17auDvGmud80WBLU245h6hNFPYV4="  # Tolink Rust 版专用签名公钥
 CORE_FILES = [
     "StarCodeDevUpdater.exe",
     "shulian.exe",
@@ -163,7 +163,7 @@ def main() -> None:
     p.add_argument("--makensis", default=None, help="makensis.exe 路径")
     p.add_argument("--tool-id", default="tolink")
     p.add_argument("--tool-name", default="Tolink")
-    p.add_argument("--repository", default="CodeCoreLab/shulian")
+    p.add_argument("--repository", default="CodeCoreLab/tolink")
     p.add_argument("--asset-prefix", default="tolink")
     p.add_argument("--executable", default="shulian.exe")
     p.add_argument("--arg", dest="args_list", action="append", default=[], help="传给主程序的单个参数，可多次指定（支持以 - 开头）")

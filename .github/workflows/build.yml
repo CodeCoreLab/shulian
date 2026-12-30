@@ -238,7 +238,7 @@ jobs:
             --version "$VERSION" \
             --output-dir dist/release \
             --payload-dir dist/runtime \
-            --repository "CodeCoreLab/shulian" \
+            --repository "CodeCoreLab/tolink" \
             --tool-id "tolink" \
             --asset-prefix "tolink" \
             --release-tag "$REL_TAG" \

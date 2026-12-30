@@ -19,8 +19,8 @@
 
 | 版本 | 入口 | 适用 |
 |---|---|---|
-| **Rust 版（本仓库）** | [CodeCoreLab/shulian Releases](https://github.com/CodeCoreLab/shulian/releases) | 零 .NET 依赖；Windows x64 安装包 / 便携包；Linux x64、arm64 |
-| **非 Rust 版（.NET / WPF）** | [CodeCoreLab/xmtool Releases](https://github.com/CodeCoreLab/xmtool/releases) | 需要 .NET 10 桌面运行时（精简版）或自带运行时（整合版）；仅 Windows |
+| **Rust 版（本仓库）** | [CodeCoreLab/tolink Releases](https://github.com/CodeCoreLab/tolink/releases) | 零 .NET 依赖；Windows x64 安装包 / 便携包；Linux x64、arm64 |
+| **非 Rust 版（.NET / WPF）** | [CodeCoreLab/tolink-dotnet Releases](https://github.com/CodeCoreLab/tolink-dotnet/releases) | 需要 .NET 10 桌面运行时（精简版）或自带运行时（整合版）；仅 Windows |
 
 Rust 版安装包：`tolink-<版本>-setup.exe`（安装到 `%LOCALAPPDATA%\StarCodeDev\tolink`，无需管理员权限）；
 便携包：`tolink-<版本>-win-x64.zip`（解压即用）。两者均自带更新器，后续可自动升级。
@@ -33,7 +33,7 @@ Rust 版安装包：`tolink-<版本>-setup.exe`（安装到 `%LOCALAPPDATA%\Star
 | 平台 | Windows x64 · Linux x64 · Linux arm64 | 仅 Windows |
 | 数据文件 | 与非 Rust 版**同一个 `data.db`**，可直接互相打开 | 同左 |
 | 密码加密 | 兼容 `D1$`（DPAPI）/ `M1$`（主密码）/ `L1$`（machine-id）三种密文 | 同左 |
-| 更新通道 | 本仓库 Release（`tool_id=tolink`），与非 Rust 版**互不影响** | `xmtool` 仓库 Release |
+| 更新通道 | 本仓库 Release（`tool_id=tolink`），与非 Rust 版**互不影响** | `tolink-dotnet` 仓库 Release |
 | 适用 | 想去掉 .NET 依赖、需要在信创 Linux 上运行 | 已在用 .NET 版、暂不迁移 |
 
 两版的更新器读取各自的仓库，Rust 版上线**不会**推送给非 Rust 版用户；非 Rust 版可继续按原方式使用与升级。
@@ -82,7 +82,7 @@ PATH="/c/mingw64/bin:$PATH" cargo build --release --manifest-path crates/tauri-s
 
 - 打包：`python scripts/release_package.py --version <x.y.z> --output-dir dist/release --payload-dir dist/runtime`，一次产出
   `tolink-<ver>-setup.exe`、`tolink-<ver>-win-x64.zip`、`update.json`、`update.json.sig`（提供 `--private-key` 时）、`SHA256SUMS.txt`。
-- 更新通道：`tool_id=tolink`、`repository=CodeCoreLab/shulian`，安装目录 `%LOCALAPPDATA%\StarCodeDev\tolink`，
+- 更新通道：`tool_id=tolink`、`repository=CodeCoreLab/tolink`，安装目录 `%LOCALAPPDATA%\StarCodeDev\tolink`，
   与非 Rust 版（`xmdesktop`）的安装目录、配置、单实例互斥、更新清单**完全隔离**。
 - 更新器行为：常驻模式拉起主程序并定期检查；发现新版本 → 下载 → 验签 + SHA-256 → 关闭安装目录内的业务进程 → 静默安装 → 自动重启。
   `--check` 只检查（供界面「检查更新」调用，不下载安装包），`--once` 检查一次有更新就装。
