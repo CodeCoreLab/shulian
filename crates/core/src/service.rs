@@ -237,7 +237,7 @@ impl Repo {
             let shown: Vec<String> = failed.iter().take(5).cloned().collect();
             let suffix = if failed.len() > 5 { " 等" } else { "" };
             return Err(ServiceError::Invalid(format!(
-                "有 {} 条记录无法解密，操作已取消（未做任何修改）：{}{}。常见原因：主密码已变更、DPAPI 凭据因换机/换用户失效。",
+                "有 {} 条记录无法解密，操作已取消（未做任何修改）：{}{}。常见原因：主密码已变更，或连接密码是在其他电脑、其他 Windows 用户下保存的。",
                 failed.len(),
                 shown.join("、"),
                 suffix

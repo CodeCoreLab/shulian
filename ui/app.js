@@ -247,7 +247,7 @@ function renderTopbar() {
   $("btnUnlock").hidden = !state.master_configured || state.unlocked;
   $("btnLock").hidden = !state.unlocked && !state.launch_unlocked;
   $("lockState").textContent = !state.master_configured
-    ? "主密码：未配置"
+    ? "主密码：未设置"
     : state.unlocked ? "主密码：已解锁" : "主密码：未解锁";
 }
 
@@ -362,13 +362,13 @@ function renderMasterSection() {
   $("masterOld").hidden = !cfg;
   $("masterOldLabel").hidden = !cfg;
   $("btnMasterRemove").hidden = !cfg;
-  $("masterTag").textContent = !cfg ? "未配置" : unlocked ? "已解锁" : "未解锁";
+  $("masterTag").textContent = !cfg ? "未设置" : unlocked ? "已解锁" : "未解锁";
   $("masterTag").setAttribute("variant", !cfg ? "neutral" : unlocked ? "success" : "warning");
   $("masterHint").textContent = !cfg
-    ? "未配置：凭据以本机密钥加密（Windows DPAPI / Linux machine-id）。"
+    ? "未设置：连接密码以本机密钥加密，只能在当前电脑、当前用户下解密。"
     : unlocked
-      ? "已解锁：凭据以主密码派生密钥（M1$）加密，换机可带走。"
-      : "未解锁：不能查看/使用 M1$ 密文；输入原主密码可修改或移除。";
+      ? "已解锁：连接密码以主密码加密，备份带到其他电脑后输入同一主密码即可继续使用。"
+      : "未解锁：已加密的连接密码暂不可用；请点右上角「解锁」，或输入原主密码后修改、移除。";
 }
 
 async function saveMaster() {
@@ -378,7 +378,7 @@ async function saveMaster() {
     const nw2 = $("masterNew2").value;
     const old = $("masterOld").value;
     if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
-    if (!nw) { toast("请输入新主密码（移除请用右侧按钮）"); return; }
+    if (!nw) { toast("请输入新主密码（移除请点下方「移除主密码」）"); return; }
     if (nw !== nw2) { toast("两次输入的新主密码不一致"); return; }
     try {
       const r = await api("POST", "/api/master/set", { new_pw: nw, old_pw: old });
@@ -393,7 +393,7 @@ async function saveMaster() {
 async function removeMaster() {
   const old = $("masterOld").value;
   if (state.master_configured && !state.unlocked && !old) { toast("请先输入原主密码"); return; }
-  if (!confirm("移除主密码后，凭据将改回本机密钥加密（不能跨机带走）。确定？")) return;
+  if (!confirm("移除主密码后，连接密码将改回本机密钥加密，备份带到其他电脑将无法解密。确定移除？")) return;
   try {
     const r = await api("POST", "/api/master/set", { new_pw: "", old_pw: old });
     $("masterNew").value = ""; $("masterNew2").value = ""; $("masterOld").value = "";
@@ -716,7 +716,7 @@ function renderLaunchSection() {
   $("launchOldLabel").hidden = !cfg;
   $("btnLaunchRemove").hidden = !cfg;
   $("launchHint").textContent = cfg
-    ? "已设置：下次打开需先输入启动密码；连续输错 5 次锁定（随次数递增，上限 60 分钟）。"
+    ? "已设置：下次打开需先输入启动密码；连续输错 5 次将暂时锁定，锁定时间随次数递增（最长 60 分钟）。"
     : "未设置：任何人打开本工具都能看到连接列表。";
 }
 
@@ -851,7 +851,7 @@ async function openGroup(group) {
   $("gResolution").value = "";
   $("gResEnable").checked = false;
   $("gCbEnable").checked = false; $("gCb").checked = false;
-  $("gDrvEnable").checked = false; $("gDrv").checked = false;
+  $("gDrvEnable").checked = false; $("gDrv").checked = false; $("gDrvText").textContent = "关";
   $("gDlEnable").checked = false; $("gDriveLetter").value = "";
   try {
     const o = await api("GET", `/api/groups/${encodeURIComponent(g)}`);
@@ -862,6 +862,7 @@ async function openGroup(group) {
       }
       if (o.redirect_local_drive !== null && o.redirect_local_drive !== undefined) {
         $("gDrvEnable").checked = true; $("gDrv").checked = !!o.redirect_local_drive;
+        $("gDrvText").textContent = $("gDrv").checked ? "开" : "关";
       }
       if (o.local_drive_letter) { $("gDlEnable").checked = true; $("gDriveLetter").value = o.local_drive_letter; }
     }
@@ -989,6 +990,7 @@ function bindEvents() {
     openGroup(g);
   });
   $("gCb").addEventListener("sl-change", () => { $("gCbText").textContent = $("gCb").checked ? "开" : "关"; });
+  $("gDrv").addEventListener("sl-change", () => { $("gDrvText").textContent = $("gDrv").checked ? "开" : "关"; });
 
   $("btnSaveSettings").addEventListener("click", async () => {
     try {

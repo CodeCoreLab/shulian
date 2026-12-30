@@ -25,6 +25,8 @@
   <script type="module" src="assets/vendor/shoelace/components/icon/icon.js"></script>
   <script type="module" src="assets/vendor/shoelace/components/icon-button/icon-button.js"></script>
   <script src="assets/vendor/Sortable.min.js"></script>
+  <!-- Shoelace 组件内置提示（显示密码 / 清空 / 关闭 / 加载中）的简体中文语言包 -->
+  <script type="module" src="assets/i18n-shoelace.js"></script>
 </head>
 <body>
 <div class="app">
@@ -38,7 +40,7 @@
     <button class="nav-item" data-page="settings">设置</button>
     <button class="nav-item" data-page="server">本机远程桌面</button>
     <div class="nav-spacer"></div>
-    <div class="nav-foot" id="lockState">主密码：未配置</div>
+    <div class="nav-foot" id="lockState">主密码：未设置</div>
   </aside>
 
   <main class="main">
@@ -92,7 +94,7 @@
 
       <div class="card set-pane" data-pane="window">
         <h3 class="pane-title">窗口行为</h3>
-        <p class="hint">配置关闭、最小化、托盘、置顶和开机自启行为（桌面壳保存后实时生效）</p>
+        <p class="hint">关闭、最小化、托盘、置顶与开机自启行为（桌面版保存后立即生效）</p>
         <div class="form-grid">
           <label>关闭按钮最小化到托盘</label>
           <div class="row-inline"><sl-switch id="setCloseToTray"></sl-switch><span class="meta">点击关闭时隐藏到系统托盘</span></div>
@@ -103,7 +105,7 @@
           <label>窗口置顶</label>
           <div class="row-inline"><sl-switch id="setTopmost"></sl-switch><span class="meta">保持窗口始终在最前</span></div>
           <label>开机自启（静默到托盘）</label>
-          <div class="row-inline"><sl-switch id="setAutoStart"></sl-switch><span class="meta">Windows 桌面壳通过计划任务自启（--silent 进托盘）</span></div>
+          <div class="row-inline"><sl-switch id="setAutoStart"></sl-switch><span class="meta">登录 Windows 后自动启动并最小化到系统托盘</span></div>
           <label>排序方式</label>
           <sl-select id="setSortMode" size="small">
             <sl-option value="manual">手工拖拽</sl-option>
@@ -114,7 +116,7 @@
 
       <div class="card set-pane" data-pane="display" hidden>
         <h3 class="pane-title">显示配置</h3>
-        <p class="hint">远程桌面大小与颜色深度（发起连接时写入 .rdp / xfreerdp 参数）</p>
+        <p class="hint">远程桌面窗口大小与颜色深度，在发起连接时生效</p>
         <div class="form-grid">
           <label>分辨率</label>
           <div class="row-inline">
@@ -150,15 +152,15 @@
             <sl-option value="2">仅在全屏显示时</sl-option>
           </sl-select><span class="meta">应用 Windows 组合键的位置</span></div>
           <label>打印机重定向</label>
-          <div class="row-inline"><sl-switch id="advRedirectPrinters"></sl-switch><span class="meta">在远程会话中使用本地打印机（仅 mstsc）</span></div>
+          <div class="row-inline"><sl-switch id="advRedirectPrinters"></sl-switch><span class="meta">在远程会话中使用本机打印机（仅 Windows 远程桌面连接）</span></div>
           <label>剪贴板重定向</label>
           <div class="row-inline"><sl-switch id="setClipboard"></sl-switch><span class="meta">共享剪贴板（分组级覆盖仍优先生效）</span></div>
           <label>共享本地磁盘</label>
-          <div class="row-inline"><sl-switch id="setRedirectDrive"></sl-switch><span class="meta">drivestoredirect（Linux 下填绝对路径如 /home/user）</span></div>
+          <div class="row-inline"><sl-switch id="setRedirectDrive"></sl-switch><span class="meta">在远程会话中访问本地磁盘（Linux 填目录绝对路径）</span></div>
           <label>共享盘符 / 目录</label>
-          <sl-input id="setDriveLetter" size="small" placeholder="Windows 填 * 或 D；Linux 可填 /home/user"></sl-input>
+          <sl-input id="setDriveLetter" size="small" placeholder="Windows 填 * 或 D；Linux 填目录路径，如 /home/user" style="max-width:420px"></sl-input>
           <label>强制控制台模式</label>
-          <div class="row-inline"><sl-switch id="setConsole"></sl-switch><span class="meta">/admin 会话（远程管理控制台）</span></div>
+          <div class="row-inline"><sl-switch id="setConsole"></sl-switch><span class="meta">以管理会话连接服务器的控制台（原版 /admin）</span></div>
         </div>
       </div>
 
@@ -178,17 +180,17 @@
             <sl-option value="7">自动检测连接质量</sl-option>
           </sl-select><span class="meta">选择连接速度来优化性能</span></div>
           <label>桌面背景</label>
-          <div class="row-inline"><sl-switch id="advShowWallpaper"></sl-switch><span class="meta">显示远程桌面背景（disable wallpaper 取反）</span></div>
+          <div class="row-inline"><sl-switch id="advShowWallpaper"></sl-switch><span class="meta">在远程会话中显示桌面背景与壁纸</span></div>
           <label>字体平滑</label>
-          <div class="row-inline"><sl-switch id="advAllowFontSmoothing"></sl-switch><span class="meta">allow font smoothing</span></div>
+          <div class="row-inline"><sl-switch id="advAllowFontSmoothing"></sl-switch><span class="meta">开启远程桌面字体边缘平滑</span></div>
           <label>桌面合成</label>
-          <div class="row-inline"><sl-switch id="advAllowDesktopComposition"></sl-switch><span class="meta">allow desktop composition</span></div>
+          <div class="row-inline"><sl-switch id="advAllowDesktopComposition"></sl-switch><span class="meta">开启远程桌面窗口特效</span></div>
           <label>拖动时显示窗口内容</label>
-          <div class="row-inline"><sl-switch id="advShowWindowDrag"></sl-switch><span class="meta">disable full window drag 取反</span></div>
+          <div class="row-inline"><sl-switch id="advShowWindowDrag"></sl-switch><span class="meta">拖动窗口时实时显示窗口内容</span></div>
           <label>菜单和窗口动画</label>
-          <div class="row-inline"><sl-switch id="advShowMenuAnims"></sl-switch><span class="meta">disable menu anims 取反</span></div>
+          <div class="row-inline"><sl-switch id="advShowMenuAnims"></sl-switch><span class="meta">开启菜单与窗口过渡动画</span></div>
           <label>视觉样式</label>
-          <div class="row-inline"><sl-switch id="advShowThemes"></sl-switch><span class="meta">disable themes 取反</span></div>
+          <div class="row-inline"><sl-switch id="advShowThemes"></sl-switch><span class="meta">保留远程桌面的主题与视觉样式</span></div>
           <label>持久位图缓存</label>
           <div class="row-inline"><sl-switch id="advBitmapCachePersist"></sl-switch><span class="meta">缓存位图以提升重复画面性能</span></div>
           <label>自动重新连接</label>
@@ -207,7 +209,7 @@
             <sl-option value="2">显示警告</sl-option>
           </sl-select><span class="meta">身份验证失败时</span></div>
           <label>Web 帐户登录</label>
-          <div class="row-inline"><sl-switch id="advUseWebAuth"></sl-switch><span class="meta">使用 Web 帐户登录远程计算机（enablecredsspsupport:0）</span></div>
+          <div class="row-inline"><sl-switch id="advUseWebAuth"></sl-switch><span class="meta">使用 Web 帐户登录远程计算机（不启用凭据安全支持）</span></div>
         </div>
         <div class="card-head" style="margin-top:16px">
           <h3 class="pane-title" style="margin:0">数据备份</h3>
@@ -222,18 +224,16 @@
       <div class="card" style="margin-top:14px">
         <div class="card-head">
           <h3 class="pane-title" style="margin:0">主密码</h3>
-          <span class="meta" id="masterHint">未配置：凭据以本机密钥加密（Windows DPAPI / Linux machine-id）。</span>
-          <span class="push"></span>
-          <sl-tag size="small" id="masterTag" variant="neutral">未配置</sl-tag>
+          <sl-tag size="small" id="masterTag" variant="neutral">未设置</sl-tag>
         </div>
-        <div class="form-grid" style="margin-top:10px">
+        <p class="hint" id="masterHint">未设置：连接密码以本机密钥加密，只能在当前电脑、当前用户下解密。</p>
+        <div class="form-grid">
           <label id="masterOldLabel">原主密码</label>
           <sl-input id="masterOld" size="small" type="password" password-toggle hidden></sl-input>
           <label>新主密码</label>
-          <div class="row-inline">
-            <sl-input id="masterNew" size="small" type="password" password-toggle placeholder="新主密码"></sl-input>
-            <sl-input id="masterNew2" size="small" type="password" password-toggle placeholder="确认新主密码"></sl-input>
-          </div>
+          <sl-input id="masterNew" size="small" type="password" password-toggle placeholder="新主密码"></sl-input>
+          <label>确认新主密码</label>
+          <sl-input id="masterNew2" size="small" type="password" password-toggle placeholder="再次输入新主密码"></sl-input>
         </div>
         <div class="form-actions">
           <sl-button size="small" variant="primary" id="btnMasterSave">保存主密码</sl-button>
@@ -324,14 +324,14 @@
     <label>共享剪贴板</label>
     <div style="display:flex;gap:10px;align-items:center">
       <sl-checkbox id="gCbEnable" size="small">覆盖</sl-checkbox><sl-switch id="gCb" size="small"></sl-switch>
-      <span class="meta" style="font-size:12px;color:#516074" id="gCbText">关</span>
+      <span class="meta" id="gCbText">关</span>
     </div>
   </div>
   <div class="field">
     <label>共享本地磁盘</label>
     <div style="display:flex;gap:10px;align-items:center">
       <sl-checkbox id="gDrvEnable" size="small">覆盖</sl-checkbox><sl-switch id="gDrv" size="small"></sl-switch>
-      <span class="meta" style="font-size:12px;color:#516074">开启</span>
+      <span class="meta" id="gDrvText">关</span>
     </div>
   </div>
   <div class="field">

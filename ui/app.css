@@ -111,8 +111,9 @@ html, body {
   padding: 12px 18px; border-bottom: 1px solid var(--sl-hairline);
   background: #ffffffcc; backdrop-filter: blur(6px);
 }
-.topbar h1 { font-size: 17px; margin: 0; font-weight: 700; }
-.topbar .meta { font-size: 12px; color: var(--sl-ink-muted); }
+.topbar h1 { font-size: 17px; margin: 0; font-weight: 700; white-space: nowrap; }
+.topbar sl-button { flex: 0 0 auto; }
+.meta { font-size: 12px; line-height: 1.5; color: var(--sl-ink-muted); }
 .topbar .push { flex: 1; }
 
 .content { padding: 16px 18px; overflow: auto; }
@@ -149,9 +150,14 @@ table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; max-widt
 .toolbar .push { flex: 1; }
 
 /* 设置页 */
-.form-grid { display: grid; grid-template-columns: 180px 1fr; gap: 12px 14px; align-items: center; max-width: 640px; }
-.form-grid label { color: var(--sl-ink-muted); font-size: 13px; }
-.form-actions { display: flex; gap: 8px; margin-top: 16px; }
+.form-grid { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px 16px; align-items: center; max-width: 720px; }
+.form-grid > label { color: var(--sl-ink-muted); font-size: 13px; line-height: 1.5; padding-top: 1px; }
+/* 行内控件组：开关/下拉 + 说明文字，整体与左侧标签垂直居中；说明文字允许换行但不出容器 */
+.row-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.row-inline > sl-input,
+.row-inline > sl-select { min-width: 0; }
+.form-grid > sl-input, .form-grid > sl-select { width: 100%; max-width: 420px; }
+.form-actions { display: flex; gap: 8px; margin-top: 18px; }
 
 /* 编辑对话框里的表单 */
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
@@ -173,10 +179,12 @@ table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; max-widt
 sl-dialog::part(panel) { border-radius: 14px; }
 sl-dialog::part(title) { font-weight: 700; }
 
-/* 窄屏（GUI 窗口最小 900 宽）：侧栏收窄 */
+/* 窄屏（GUI 窗口最小 900 宽）：侧栏收窄、表单标签列变窄 */
 @media (max-width: 980px) {
   .app { grid-template-columns: 148px 1fr; }
   .brand-ver { display: none; }
+  .form-grid { grid-template-columns: 132px minmax(0, 1fr); gap: 12px 12px; }
+  .form-grid > sl-input, .form-grid > sl-select, .form-grid sl-input[type="password"] { max-width: 360px; }
 }
 
 /* Shoelace 组件的 :host{display:...} 会盖过 hidden 属性，必须显式强制 */
@@ -187,8 +195,7 @@ sl-dialog::part(title) { font-weight: 700; }
 .hint.ok { color: var(--sl-success); }
 .hint.warn { color: var(--sl-warning); }
 
-/* 设置页：行内控件组 + 卡片头 */
-.row-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* 设置页：卡片头 */
 .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .card-head .push { flex: 1; }
 .set-pane { margin-top: 0; }
@@ -197,7 +204,15 @@ sl-dialog::part(title) { font-weight: 700; }
 td.pick { width: 26px; text-align: center; }
 tr.sel { background: var(--sl-accent-soft-bg); }
 
-.pane-title { margin: 0 0 4px; font-size: 14px; }
+.pane-title { margin: 0 0 4px; font-size: 15px; line-height: 1.5; font-weight: 600; }
+.card-head .pane-title { margin: 0; }
+.card-head sl-tag { margin-left: 2px; }
+/* 设置页卡片之间的垂直间距统一 */
+#page-settings > .card + .card { margin-top: 14px; }
+#page-settings .hint { margin: 0 0 14px; }
+#page-settings .form-grid + .hint { margin-top: 12px; }
+/* 密码输入：两个输入框不挤在一行 */
+.form-grid sl-input[type="password"] { max-width: 420px; }
 #toast { transition: background-color .15s ease; }
 tr.sel td { background: var(--sl-accent-soft-bg); }
 #pickAll { cursor: pointer; margin: 0; vertical-align: middle; }
