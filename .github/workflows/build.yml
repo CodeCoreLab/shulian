@@ -138,6 +138,19 @@ jobs:
             cp "$OUT/StarCodeDevUpdater.exe" "$OUT/shulian-helper.exe" "$OUT/shulian-server.exe" dist/runtime/
             cp "crates/tauri-shell/target/release/shulian.exe" "$OUT/WebView2Loader.dll" dist/runtime/
           fi
+          if [ "${{ matrix.rid }}" != "win-x64" ]; then
+            # Linux 可分发包：tar.gz（保留 0755 执行权限），内含 shulian-server 与 shulian-helper
+            VER=$(python3 -c "import re,pathlib; print(re.search(r'version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"', pathlib.Path('crates/core/Cargo.toml').read_text()).group(1))")
+            PKG="dist/pkg-${VER}-${{ matrix.rid }}"
+            rm -rf "$PKG"
+            mkdir -p "$PKG"
+            cp "$OUT/${{ matrix.server_bin }}" "$PKG/shulian-server"
+            cp "$OUT/${{ matrix.helper_bin }}" "$PKG/shulian-helper"
+            chmod 0755 "$PKG/shulian-server" "$PKG/shulian-helper"
+            tar -czf "dist/tolink-${VER}-${{ matrix.rid }}.tar.gz" -C "$PKG" shulian-server shulian-helper
+            rm -rf "$PKG"
+            tar -tzvf "dist/tolink-${VER}-${{ matrix.rid }}.tar.gz"
+          fi
           cd dist && find . -maxdepth 1 -type f ! -name "SHA256SUMS-*" -print0 | xargs -0 -r sha256sum | sed 's#\./##' > SHA256SUMS-${{ matrix.rid }}.txt
           ls -lh
 
@@ -279,7 +292,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.rid }}
-          path: dist/SHA256SUMS-${{ matrix.rid }}.txt
+          path: |
+            dist/SHA256SUMS-${{ matrix.rid }}.txt
+            dist/tolink-*.tar.gz
           if-no-files-found: error
 
   release:
@@ -297,6 +312,7 @@ jobs:
           mkdir -p dist/setup
           # merge-multiple 后 win 产物的 release/ 目录落到 dist/release/
           cp dist/release/*-setup.exe dist/release/*-win-x64.zip dist/setup/ 2>/dev/null || true
+          cp dist/tolink-*.tar.gz dist/setup/ 2>/dev/null || true
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}" = "true" ]; then
             cp dist/release/update.json dist/release/update.json.sig dist/setup/
           fi
@@ -321,6 +337,7 @@ jobs:
           files: |
             dist/setup/*.exe
             dist/setup/*.zip
+            dist/setup/*.tar.gz
             dist/setup/update.json
             dist/setup/update.json.sig
             dist/SHA256SUMS.txt
