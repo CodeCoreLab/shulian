@@ -239,7 +239,7 @@ shulian-rs/
 
 | 层 | 结果 |
 |---|---|
-| `cargo test --workspace` | **97/97**（core 新增 2 个 `replace_from_backup` 测试；server 的 `feature_tests` 8 项含备份 HTTP 往返与门禁重关） |
+| `cargo test --workspace` | **98/98**（core 新增 2 个 `replace_from_backup` 测试；server 的 `feature_tests` 8 项含备份 HTTP 往返与门禁重关） |
 | `crates/tauri-shell` | **3/3** ACL 测试（loopback remote 放行 / 外域拒绝 / 未登记命令拒绝）；**故障注入**：删掉 capability 的 `remote.urls` 后 loopback 用例必红，恢复即绿 |
 | 本机冒烟 | **16/16** |
 | 本机 API 功能 | **120/120**（新增 `platform` 字段断言） |
