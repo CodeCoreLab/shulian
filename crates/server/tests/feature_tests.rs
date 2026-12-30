@@ -607,7 +607,7 @@ async fn settings_route_triggers_change_hook_and_validates_resolution() {
         })),
         local_admin_lock: tokio::sync::Mutex::new(()),
     });
-    let app = router(state);
+    let app = TestApp { router: Some(router(state)), paths: vec![p.clone()] };
     let (code, _) = req(&app, "PUT", "/api/settings", Some(r#"{"topmost":true}"#)).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(seen.lock().unwrap().as_slice(), &[true], "保存设置后必须触发 on_settings_changed");

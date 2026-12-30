@@ -161,7 +161,6 @@ fn pre_import_db_bak_contains_uncommitted_checkpoint_wal_rows() {
     {
         // 往 src 写 1 行并导出备份
         let db_src = Database::open(&src_p).unwrap();
-        db_src.vacuum_into(&temp_db("unused")).ok();
         let mut it = shulian_core::model::ConnectionItem { host: "from-backup.local".into(), ..Default::default() };
         db_src.insert(&mut it).unwrap();
         let snap = temp_db("snap");

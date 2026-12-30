@@ -102,6 +102,7 @@ fn import_rejects_non_sqlite_file() {
     std::fs::write(&bad, b"not a sqlite file at all").unwrap();
     let mut db = Database::open(&dst).unwrap();
     assert!(db.replace_from_backup(&bad).is_err());
+    drop(db);
     shulian_core::db::cleanup_test_files(&dst);
     shulian_core::db::cleanup_test_files(&bad);
 }
