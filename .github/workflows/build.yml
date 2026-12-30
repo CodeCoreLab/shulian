@@ -34,6 +34,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: cargo test --workspace
         run: cargo test --workspace --locked
+      - name: tauri-shell tests (ACL / capability)
+        run: cargo test --locked --manifest-path crates/tauri-shell/Cargo.toml
 
   build:
     name: build-${{ matrix.rid }}
