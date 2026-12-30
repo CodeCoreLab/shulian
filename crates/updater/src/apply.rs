@@ -38,12 +38,20 @@ pub fn wait_file_unlocked(path: &Path, timeout: Duration, poll: Duration) -> Res
 /// 启动静默安装并等待退出码；超时杀死。
 pub fn run_installer(installer: &Path, target_dir: &Path, timeout: Duration) -> Result<(), String> {
     validate_install_dir(&target_dir.to_string_lossy())?;
-    let args = installer_args(&target_dir.to_string_lossy());
-    let mut child = std::process::Command::new(installer)
-        .args(&args)
-        .current_dir(target_dir)
-        .spawn()
-        .map_err(|e| format!("安装程序未启动: {e}"))?;
+    let target_s = target_dir.to_string_lossy().to_string();
+    let mut cmd = std::process::Command::new(installer);
+    cmd.arg("/S").current_dir(target_dir);
+    // NSIS 硬约定：/D= 必须是最后一个参数且不能带引号。
+    // 若用 .arg("/D=C:\\a b")，Rust std 会自动加引号导致 NSIS 忽略 /D 装到默认目录；
+    // Windows 下用 raw_arg 原样拼接命令行，保证带空格路径也原样传给 NSIS。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.raw_arg(format!("/D={target_s}"));
+    }
+    #[cfg(not(windows))]
+    cmd.arg(format!("/D={target_s}"));
+    let mut child = cmd.spawn().map_err(|e| format!("安装程序未启动: {e}"))?;
 
     let deadline = Instant::now() + timeout;
     loop {

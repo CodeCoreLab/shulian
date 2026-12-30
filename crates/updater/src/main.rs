@@ -4,11 +4,14 @@
 //!   StarCodeDevUpdater.exe                常驻循环：每 update_seconds 检查一次；发现新版本 → 下载验签 → 静默安装 → 重启
 //!   StarCodeDevUpdater.exe --check        只检查/下载/校验一次，不安装（CI / 诊断）
 //!   StarCodeDevUpdater.exe --apply <installer> <targetDir> <parentPid>
-//!                                         安装阶段（独立进程）：等父退出 → /S /D= 静默安装 → 拉起更新器
+//!                                         安装阶段（独立进程）：等父退出 → 关闭业务进程 → /S /D= 静默安装 → 拉起更新器
 //!   StarCodeDevUpdater.exe --apply-now <installer> <targetDir>
 //!                                         立即安装（不等父进程；测试用）
+//!   StarCodeDevUpdater.exe --once        只检查一次：有新版则下载验签并安装（供 UI「检查更新」/计划任务调用）
 //!
 //! 配置：exe 同目录 `update-config.json`（工具 ID / 仓库 / 资源前缀 / 当前版本 / Ed25519 公钥）。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -27,15 +30,74 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Windows 命名互斥句柄；持有到进程退出。非 Windows 返回占位。
+struct InstanceGuard {
+    #[cfg(windows)]
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+/// 获取 `Local\StarCodeDev.<tool_id>` 单实例互斥；已被占用返回 None。
+#[cfg(windows)]
+fn acquire_single_instance(tool_id: &str) -> Option<InstanceGuard> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    let name = HSTRING::from(format!("Local\\StarCodeDev.{tool_id}"));
+    unsafe {
+        match CreateMutexW(None, true, &name) {
+            Ok(h) => {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                    None
+                } else {
+                    Some(InstanceGuard { handle: h })
+                }
+            }
+            Err(_) => Some(InstanceGuard { handle: windows::Win32::Foundation::HANDLE::default() }),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance(_tool_id: &str) -> Option<InstanceGuard> {
+    Some(InstanceGuard {})
+}
+
+fn attach_parent_console_if_cli(args: &[String]) {
+    #[cfg(windows)]
+    {
+        // CLI 诊断模式让从终端启动的用户看到 eprintln 输出；默认常驻模式保持纯后台不弹窗。
+        if args.iter().any(|a| a == "--check" || a == "--apply" || a == "--apply-now") {
+            unsafe {
+                let _ = windows::Win32::System::Console::AttachConsole(
+                    windows::Win32::System::Console::ATTACH_PARENT_PROCESS,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = args;
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    attach_parent_console_if_cli(&args);
     let dir = exe_dir();
     let code = run(&args, &dir);
     std::process::exit(code);
 }
 
 fn run(args: &[String], dir: &Path) -> i32 {
-    // 安装阶段：不读配置（目标目录里旧配置可能已被替换），日志 tool_id 从目标目录配置恢复
+    // 安装阶段：不读自身所在目录配置（target 目录里的配置才是当前安装的），日志 tool_id 从目标目录配置恢复
     if args.len() >= 4 && args[0] == "--apply" {
         let installer = PathBuf::from(&args[1]);
         let target = PathBuf::from(&args[2]);
@@ -56,14 +118,58 @@ fn run(args: &[String], dir: &Path) -> i32 {
         }
     };
     let log = Log::init(&cfg.tool_id);
+    let once = args.iter().any(|a| a == "--check" || a == "--once");
+    // 单实例（非 --check）：第二个实例直接退出，防重复轮询/重复拉起业务进程
+    let _instance_guard = if once {
+        None
+    } else {
+        match acquire_single_instance(&cfg.tool_id) {
+            Some(g) => Some(g),
+            None => {
+                log.write("已有更新器实例在运行，本次退出。");
+                return 0;
+            }
+        }
+    };
     log.write(&format!("启动 {} v{}（目录 {}）", cfg.tool_name, cfg.version, dir.display()));
 
-    let once = args.iter().any(|a| a == "--check");
+    // 对齐原版 launch_on_start：更新器常驻时同步负责拉起主程序（传 cfg.arguments；调用方带 --silent 时透传 --silent）。
+    // --check 为纯诊断：只查/下载/验签，不启动也不关闭业务进程。
+    if !once {
+        let mut cfg_for_launch = cfg.clone();
+        if args.iter().any(|a| a == "--silent") && !cfg_for_launch.arguments.iter().any(|a| a == "--silent") {
+            cfg_for_launch.arguments.push("--silent".to_string());
+        }
+        match shulian_updater::proc::launch_app(&cfg_for_launch, dir) {
+            Ok(Some(child)) => log.write(&format!("已拉起 {}（PID {}）", cfg.executable, child.id())),
+            Ok(None) => {}
+            Err(e) => log.write(&format!("拉起业务程序失败：{e}")),
+        }
+    }
+
+    let mut triggered_install = false;
     loop {
-        if let Err(e) = check_once(&cfg, &log) {
-            log.write(&format!("检查或下载更新失败：{e}"));
+        let check_only = args.iter().any(|a| a == "--check");
+        match check_once(&cfg, &log, !check_only) {
+            Ok(true) => {
+                triggered_install = true;
+            }
+            Ok(false) => {}
+            Err(e) => log.write(&format!("检查或下载更新失败：{e}")),
         }
         if once {
+            // --once 触发安装后同样要关业务进程再退出；--check 纯诊断直接退出
+            if triggered_install {
+                let n = shulian_updater::proc::close_app(&cfg, dir);
+                log.write(&format!("已关闭 {n} 个业务进程，等待安装阶段完成"));
+            }
+            return 0;
+        }
+        if triggered_install {
+            // 安装阶段 helper 已起：先关闭本目录业务进程（shulian.exe 关窗只进托盘，不关会占用 exe 导致覆盖失败），
+            // 再退出守护自身，让 helper 能覆盖 StarCodeDevUpdater.exe。
+            let n = shulian_updater::proc::close_app(&cfg, dir);
+            log.write(&format!("更新安装前已关闭 {n} 个业务进程，更新守护退出"));
             return 0;
         }
         let secs = std::env::var("STARCODEDEV_UPDATE_SECONDS")
@@ -75,16 +181,21 @@ fn run(args: &[String], dir: &Path) -> i32 {
     }
 }
 
-/// 检查一次：有更新 → 下载校验 → 启动安装阶段子进程并退出当前守护（若是常驻循环）。
-fn check_once(cfg: &ToolConfig, log: &Log) -> Result<(), String> {
+/// 检查一次：有更新 → 下载校验 → 启动安装阶段子进程；返回 Ok(true) 表示已触发安装。
+fn check_once(cfg: &ToolConfig, log: &Log, allow_install: bool) -> Result<bool, String> {
     let manifest = match latest(cfg).map_err(|e| e.to_string())? {
         Some(m) => m,
         None => {
             log.write("当前无可用新版本。");
-            return Ok(());
+            return Ok(false);
         }
     };
     log.write(&format!("发现新版本 v{}，开始静默下载。", manifest.version));
+    if !allow_install {
+        // --check：只下载并验签（验证更新链路可用），不拉起安装阶段、不关业务进程
+        log.write("已下载并通过签名与哈希验证（--check 模式不安装）。");
+        return Ok(false);
+    }
     let tmp_dir = std::env::temp_dir().join(format!("shulian-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
@@ -108,26 +219,33 @@ fn check_once(cfg: &ToolConfig, log: &Log) -> Result<(), String> {
         .current_dir(&tmp_dir)
         .spawn()
         .map_err(|e| format!("启动安装阶段失败: {e}"))?;
-    // 父进程等安装阶段 helper 读走 parent_pid 后退出即可
     std::thread::sleep(Duration::from_millis(300));
     let _ = child.try_wait();
-    std::process::exit(0);
+    Ok(true)
 }
 
-/// 安装阶段：等旧进程退出 → 等旧更新器文件解锁 → 静默安装 → 重启更新器；失败回滚提示。
+/// 安装阶段：等旧更新器退出 → 关闭业务进程 → 等旧更新器文件解锁 → 静默安装 → 重启更新器。
 fn do_apply(installer: &Path, target: &Path, parent_pid: Option<u32>) -> i32 {
     let target_s = target.to_string_lossy().to_string();
     if let Err(e) = validate_install_dir(&target_s) {
         eprintln!("{e}");
         return 1;
     }
-    let tool_id = load_config(target).map(|c| c.tool_id).unwrap_or_else(|_| "unknown".into());
+    let cfg_opt = load_config(target).ok();
+    let tool_id = cfg_opt.as_ref().map(|c| c.tool_id.clone()).unwrap_or_else(|| "unknown".into());
     let log = Log::init(&tool_id);
 
-    // 等父进程退出（最多 60s）
+    // 等父更新器退出（最多 60s）
     if let Some(pid) = parent_pid {
         if pid != 0 {
             wait_pid_exit(pid, Duration::from_secs(60));
+        }
+    }
+    // 先关闭业务程序（shulian.exe 默认关窗只进托盘，不主动关会因 exe 占用导致覆盖失败）
+    if let Some(cfg) = &cfg_opt {
+        let n = shulian_updater::proc::close_app(cfg, target);
+        if n > 0 {
+            log.write(&format!("安装前关闭 {n} 个业务进程"));
         }
     }
     let legacy = target.join(UPDATER_EXE);

@@ -280,3 +280,75 @@ fn e2e_follows_relative_redirects_and_rejects_downgrade_and_loops() {
     std::env::remove_var("STARCODEDEV_UPDATE_BASE_URL");
     std::env::remove_var("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL");
 }
+
+/// 真进程级验证 close_app：只关闭安装目录内同名进程，外部目录同名进程不动。
+#[cfg(windows)]
+#[test]
+fn close_app_only_terminates_processes_inside_install_dir() {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let base = std::env::temp_dir().join(format!("shulian-closeapp-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir_a = base.join("install");
+    let dir_b = base.join("elsewhere");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    // 复制系统 ping.exe 为测试目标名，用 -t 参数使其常驻且 CREATE_NO_WINDOW 无窗口运行
+    let sys_ping = std::env::var("SystemRoot")
+        .map(|r| format!(r"{r}\System32\PING.EXE"))
+        .unwrap_or_else(|_| r"C:\Windows\System32\PING.EXE".to_string());
+    std::fs::copy(&sys_ping, dir_a.join("app-under-test.exe")).unwrap();
+    std::fs::copy(&sys_ping, dir_b.join("app-under-test.exe")).unwrap();
+
+    let spawn_ping = |dir: &std::path::Path| {
+        use std::os::windows::process::CommandExt;
+        Command::new(dir.join("app-under-test.exe"))
+            .args(["-t", "127.0.0.1"])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut child_a = spawn_ping(&dir_a);
+    let mut child_b = spawn_ping(&dir_b);
+    std::thread::sleep(Duration::from_millis(400));
+
+    let cfg = ToolConfig {
+        tool_id: "shulian".into(),
+        tool_name: "枢联".into(),
+        version: "1.0.0".into(),
+        repository: "CodeCoreLab/shulian".into(),
+        asset_prefix: "shulian".into(),
+        executable: "app-under-test.exe".into(),
+        arguments: vec![],
+        processes: vec![],
+        public_key: base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            [1u8; 32],
+        ),
+        update_seconds: 1800,
+        release_tag: None,
+        launch_on_start: true,
+    };
+
+    let n = shulian_updater::proc::close_app(&cfg, &dir_a);
+    assert_eq!(n, 1, "应命中安装目录内恰好 1 个目标进程");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match child_a.try_wait() {
+            Ok(Some(_)) => break,
+            _ => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    assert!(child_a.try_wait().unwrap().is_some(), "安装目录 A 内的进程必须已被关闭");
+    assert!(child_b.try_wait().unwrap().is_none(), "外部目录 B 内的同名进程绝不能被误杀");
+
+    let _ = child_b.kill();
+    let _ = child_b.wait();
+    let _ = child_a.kill();
+    let _ = std::fs::remove_dir_all(&base);
+}

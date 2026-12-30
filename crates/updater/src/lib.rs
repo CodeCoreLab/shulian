@@ -3,6 +3,7 @@
 pub mod apply;
 pub mod manifest;
 pub mod net;
+pub mod proc;
 
 use std::path::PathBuf;
 

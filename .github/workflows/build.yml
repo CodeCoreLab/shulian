@@ -15,10 +15,16 @@ on:
     paths:
       - "crates/**"
       - "ui/**"
+      - "scripts/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/build.yml"
   workflow_dispatch:
+    inputs:
+      sign_release:
+        description: "用 STARCODEDEV_SIGNING_PRIVATE_KEY 签名 update.json 并上传 Release（默认 false 只产未签名测试包）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -95,6 +101,12 @@ jobs:
               test -f "$OUT/$f" || { echo "产物缺失: $OUT/$f"; exit 1; }
             done
             test -f "crates/tauri-shell/target/release/shulian.exe" || { echo "shell 产物缺失"; exit 1; }
+            # Tauri MSVC 构建会在 release 目录或 build 子目录放 WebView2Loader.dll，统一拷到 release 根便于打包
+            if [ ! -f "$OUT/WebView2Loader.dll" ]; then
+              WV2=$(ls crates/tauri-shell/target/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll 2>/dev/null | head -n 1 || true)
+              [ -n "$WV2" ] && cp "$WV2" "$OUT/WebView2Loader.dll" || true
+            fi
+            test -f "$OUT/WebView2Loader.dll" || { echo "WebView2Loader.dll 缺失"; exit 1; }
             # helper 必须带 requireAdministrator manifest（提权拆分的硬前提）
             if ! grep -aq "requireAdministrator" "$OUT/${{ matrix.helper_bin }}"; then
               echo "helper 未嵌入 requireAdministrator manifest"; exit 1
@@ -118,8 +130,13 @@ jobs:
           if [ "${{ matrix.rid }}" = "win-x64" ]; then
             cp "$OUT/StarCodeDevUpdater.exe" "dist/StarCodeDevUpdater-win-x64.exe"
             cp "crates/tauri-shell/target/release/shulian.exe" "dist/shulian-win-x64.exe"
+            # 同时按运行时真实文件名放进 dist（helper_client 固定找同目录 shulian-helper.exe）
+            mkdir -p dist/runtime
+            cp "$OUT/StarCodeDevUpdater.exe" "$OUT/shulian-helper.exe" "$OUT/shulian-server.exe" dist/runtime/
+            cp "crates/tauri-shell/target/release/shulian.exe" "$OUT/WebView2Loader.dll" dist/runtime/
           fi
-          cd dist && sha256sum * > SHA256SUMS-${{ matrix.rid }}.txt && ls -lh
+          cd dist && find . -maxdepth 1 -type f ! -name "SHA256SUMS-*" -print0 | xargs -0 -r sha256sum | sed 's#\./##' > SHA256SUMS-${{ matrix.rid }}.txt
+          ls -lh
 
       - name: 冒烟（win-x64：healthz / 401 / 200 / 重启后门禁 423 → 解锁 200）
         if: matrix.rid == 'win-x64'
@@ -183,11 +200,62 @@ jobs:
             Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: 上传产物
+      - name: 打包安装包 / 便携 zip / 更新清单（仅 win-x64）
+        if: matrix.rid == 'win-x64'
+        shell: bash
+        env:
+          STARCODEDEV_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_release && secrets.STARCODEDEV_SIGNING_PRIVATE_KEY || '' }}
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet cryptography
+          VERSION=$(python - <<'PY'
+          import re, pathlib
+          # 版本取 core crate 版本（workspace 统一）
+          m = re.search(r'version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', pathlib.Path("crates/core/Cargo.toml").read_text(encoding="utf-8"))
+          print(m.group(1) if m else "0.1.0")
+          PY
+          )
+          EXTRA=()
+          if [ -n "$STARCODEDEV_SIGNING_PRIVATE_KEY" ]; then EXTRA+=(--private-key "$STARCODEDEV_SIGNING_PRIVATE_KEY"); fi
+          REL_TAG="test-build-${{ github.run_id }}"
+          if [ -n "$STARCODEDEV_SIGNING_PRIVATE_KEY" ]; then REL_TAG="v$VERSION"; fi
+          python scripts/release_package.py \
+            --version "$VERSION" \
+            --output-dir dist/release \
+            --payload-dir dist/runtime \
+            --repository "CodeCoreLab/shulian" \
+            --tool-id "shulian" \
+            --asset-prefix "shulian" \
+            --release-tag "$REL_TAG" \
+            "${EXTRA[@]}"
+          # 清单校验：文件名/哈希/大小对齐
+          python - <<'PY'
+          import json, hashlib, pathlib
+          d = pathlib.Path("dist/release")
+          m = json.loads((d / "update.json").read_text(encoding="utf-8"))
+          p = d / m["asset"]
+          assert p.is_file(), "setup 不存在"
+          assert hashlib.sha256(p.read_bytes()).hexdigest() == m["sha256"], "sha 不一致"
+          assert p.stat().st_size == m["size"], "size 不一致"
+          print("manifest check OK:", m["asset"], m["size"])
+          PY
+
+      - name: 上传产物（win-x64：含安装包与更新清单）
+        if: matrix.rid == 'win-x64'
         uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.rid }}
-          path: dist/*
+          path: |
+            dist/SHA256SUMS-win-x64.txt
+            dist/release/
+          if-no-files-found: error
+
+      - name: 上传产物（linux 平台）
+        if: matrix.rid != 'win-x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.rid }}
+          path: dist/SHA256SUMS-${{ matrix.rid }}.txt
           if-no-files-found: error
 
   release:
@@ -202,11 +270,33 @@ jobs:
           merge-multiple: true
       - name: 列产物 + 汇总校验和
         run: |
-          ls -lh dist/
-          cat dist/SHA256SUMS-*.txt > dist/SHA256SUMS.txt || true
+          mkdir -p dist/setup
+          # merge-multiple 后 win 产物的 release/ 目录落到 dist/release/
+          cp dist/release/*-setup.exe dist/release/*-win-x64.zip dist/setup/ 2>/dev/null || true
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}" = "true" ]; then
+            cp dist/release/update.json dist/release/update.json.sig dist/setup/
+          fi
+          # 汇总校验和（Linux 只有独立 exe checksum 文件，可能没有）
+          cat dist/SHA256SUMS-*.txt dist/release/SHA256SUMS.txt > dist/SHA256SUMS.txt 2>/dev/null || true
+          ls -la dist dist/setup
+      - name: 计算 release tag
+        id: tags
+        shell: bash
+        run: |
+          if [ "${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}" = "true" ]; then
+            VER=$(python3 -c "import json; print(json.load(open('dist/setup/update.json'))['version'])")
+            echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=test-build-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_id }}
-          name: 枢联 Rust 构建 ${{ github.ref_name }}
-          prerelease: true
-          files: dist/*
+          tag_name: ${{ steps.tags.outputs.tag }}
+          name: 枢联 Rust ${{ steps.tags.outputs.tag }}
+          prerelease: ${{ !(github.event_name == 'workflow_dispatch' && inputs.sign_release) }}
+          files: |
+            dist/setup/*.exe
+            dist/setup/*.zip
+            dist/setup/update.json
+            dist/setup/update.json.sig
+            dist/SHA256SUMS.txt
