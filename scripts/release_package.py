@@ -32,7 +32,7 @@ import sys
 import tempfile
 import zipfile
 
-DEFAULT_PUBLIC_KEY = "gZ55o0UvmZxvssfbcV0nozbFqEF7pZc4jZLwslgmwPM="  # 与 xmtool 发布公钥一致
+DEFAULT_PUBLIC_KEY = "kaTiXTvf+Llh4ph17auDvGmud80WBLU245h6hNFPYV4="  # 与 xmtool 发布公钥一致
 CORE_FILES = [
     "StarCodeDevUpdater.exe",
     "shulian.exe",
@@ -137,7 +137,20 @@ def sign_manifest(manifest_path: Path, sig_path: Path, private_b64: str, public_
     sig_path.write_text(base64.b64encode(sig).decode("ascii") + "\n", encoding="ascii")
 
 
+def _force_utf8_stdout() -> None:
+    """Windows runner/CI 的控制台代码页常为 936（GBK），print 中文会 UnicodeEncodeError；
+    统一把 stdout/stderr 切到 UTF-8（errors=replace），不依赖系统区域设置。"""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main() -> None:
+    _force_utf8_stdout()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", required=True)
     p.add_argument("--output-dir", type=Path, required=True)
@@ -163,8 +176,12 @@ def main() -> None:
     p.add_argument("--no-shortcuts", action="store_true")
     p.add_argument("--private-key", default=os.environ.get("STARCODEDEV_SIGNING_PRIVATE_KEY", ""))
     p.add_argument("--nsis-script", type=Path, default=Path(__file__).resolve().parent / "installer.nsi")
-    p.add_argument("--icon", type=Path, default=None)
+    p.add_argument("--icon", type=Path, default=Path(__file__).resolve().parents[1] / "crates/tauri-shell/icons/icon.ico", help="安装包与快捷方式图标")
     args = p.parse_args()
+
+    icon = args.icon.resolve()
+    if not icon.is_file():
+        raise SystemExit(f"图标不存在: {icon}")
 
     out_dir = args.output_dir.resolve()
     if out_dir.exists():
@@ -191,9 +208,8 @@ def main() -> None:
                 if not src.is_file():
                     raise SystemExit(f"构建产物缺失: {src}")
                 shutil.copy2(src, payload / name)
-            icon_src = args.icon or (build_dir / "icon.ico")
-            if icon_src.is_file():
-                shutil.copy2(icon_src, payload / "icon.ico")
+            icon_src = icon
+            shutil.copy2(icon_src, payload / "icon.ico")
         else:
             for item in args.payload_dir.resolve().iterdir():
                 dst = payload / item.name
@@ -201,6 +217,9 @@ def main() -> None:
                     shutil.copytree(item, dst)
                 else:
                     shutil.copy2(item, dst)
+
+        if args.payload_dir:
+            shutil.copy2(icon, payload / "icon.ico")
 
         build_update_config(args, payload)
 
@@ -227,6 +246,7 @@ def main() -> None:
             f'!define SETUP_NAME "{setup_name}"',
             f'!define OUT_FILE "{setup_path.as_posix()}"',
             f'!define APP_ICON "{args.executable}"',
+            f'!define SETUP_ICON "{icon.as_posix()}"',
         ]
         if args.require_admin:
             nsh_lines.append("!define REQUEST_EXEC_LEVEL admin")

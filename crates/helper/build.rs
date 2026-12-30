@@ -43,6 +43,7 @@ fn find_rc_tool() -> bool {
 
 fn main() {
     println!("cargo:rerun-if-changed=shulian-helper.manifest");
+    println!("cargo:rerun-if-changed=../tauri-shell/icons/icon.ico");
     println!("cargo:rerun-if-changed=shulian-helper.rc");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {

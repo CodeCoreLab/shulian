@@ -1197,7 +1197,7 @@ async fn backup_import(
 // ---- 静态 UI（嵌入二进制）----
 
 #[derive(rust_embed::RustEmbed)]
-#[folder = "../../ui"]
+#[folder = "../../ui/assets"]
 struct UiAssets;
 
 async fn index() -> Response {

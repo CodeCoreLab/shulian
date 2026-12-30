@@ -1,0 +1,16 @@
+Tolink NOTICE
+
+This product line includes a .NET / WPF implementation maintained at:
+https://github.com/CodeCoreLab/xmtool
+
+The .NET implementation was reconstructed and refactored by the same author
+from a closed-source third-party program named "远程桌面连接++". No upstream
+source repository is available for that closed-source program.
+
+The Rust implementation is an independent implementation of the Tolink product.
+It interoperates with the .NET version's data format and update channel remains
+separate.
+
+App icons are adapted from Lucide (https://lucide.dev), licensed under ISC:
+https://github.com/lucide-icons/lucide
+See crates/tauri-shell/icons/LUCIDE-LICENSE for the full license text.

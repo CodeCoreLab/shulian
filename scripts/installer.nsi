@@ -25,8 +25,8 @@ Unicode true
   !define APP_ICON "shulian.exe"
 !endif
 
-; 安装器 Name 用 ASCII（APP_ID），快捷方式名/开始菜单/注册表 DisplayName 用 ${APP_NAME}
-Name "${APP_ID}"
+; 安装器窗口标题/任务栏/下载文件属性显示品牌名；安装目录与注册表键仍用 ASCII 的 APP_ID
+Name "${APP_NAME}"
 BrandingText "${APP_NAME} ${APP_VERSION}"
 !ifdef OUT_FILE
   OutFile "${OUT_FILE}"
@@ -49,6 +49,12 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Installer"
 VIAddVersionKey "LegalCopyright" "StarCodeDev"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
+
+!ifdef SETUP_ICON
+  !define MUI_ICON "${SETUP_ICON}"
+  !define MUI_UNICON "${SETUP_ICON}"
+  !define UninstallIcon "${SETUP_ICON}"
+!endif
 
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -95,6 +101,7 @@ Section "Install"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "DisplayIcon" '"$INSTDIR\${APP_ICON}"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}" "InstallLocation" "$INSTDIR"
   CreateDirectory "$SMPROGRAMS\StarCodeDev"
   !ifndef NO_SHORTCUTS

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.starcodedev.shulian",
   "build": {
-    "frontendDist": "../../ui"
+    "frontendDist": "../../ui/assets"
   },
   "app": {
     "withGlobalTauri": false,

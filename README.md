@@ -61,7 +61,7 @@ crates/
   helper/          提权二进制（白名单 op + manifest requireAdministrator）
   updater/         StarCodeDevUpdater（验签 / 下载校验 / --check 检查 / --once 更新 / --apply 静默安装）
   tauri-shell/     Windows 桌面壳（独立 workspace）
-ui/                单页 UI（Shoelace 2.20 vendored + SortableJS；含简体中文语言包）
+ui/assets/          单页 UI（Shoelace 2.20 vendored + SortableJS；含简体中文语言包）
 scripts/           发布打包：release_package.py + installer.nsi
 docs/              设计方案与界面截图
 ```
@@ -96,6 +96,8 @@ PATH="/c/mingw64/bin:$PATH" cargo build --release --manifest-path crates/tauri-s
 - 启动密码：连续 5 次失败锁定（锁定分钟随 failures/5 递增，上限 60）；门禁未解锁时业务接口返回 423
 - 提权拆分：主程序普通权限；只有 `shulian-helper.exe` 带 `requireAdministrator`，且只认白名单操作，不接受任意命令
 - 更新包必须通过 Ed25519 签名（公钥随安装包下发）与 SHA-256 校验，否则拒绝安装并删除半成品
+
+- 图标：应用界面、窗口/托盘、EXE、快捷方式与安装包统一使用 Lucide `link` 图标（ISC 许可）；原始 SVG、许可与来源见 `crates/tauri-shell/icons/`。
 
 ## 文档
 

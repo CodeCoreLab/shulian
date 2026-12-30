@@ -1135,6 +1135,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "embed-resource",
  "http-body-util",
  "mime_guess",
  "rand",
@@ -1155,6 +1156,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
+ "embed-resource",
  "rustls",
  "serde",
  "serde_json",
