@@ -54,8 +54,26 @@ pub fn build_args(opt: &RdpOptions) -> Vec<String> {
     args
 }
 
-/// 依次尝试的二进制名（FreeRDP 2.x 叫 xfreerdp，3.x 在部分发行版叫 xfreerdp3）。
-const BINARIES: [&str; 3] = ["xfreerdp", "/usr/bin/xfreerdp", "xfreerdp3"];
+/// 依次尝试的二进制（按平台分组，顺序即优先级）。
+///
+/// macOS：Homebrew `freerdp` 同时装 `sdl-freerdp`（SDL3 原生窗口，**不依赖 XQuartz**）与
+/// `xfreerdp`（X11，须另装 XQuartz），优先前者。GUI 应用（.app 包）启动时 `PATH` 只有
+/// `/usr/bin:/bin:/usr/sbin:/sbin`，不含 Homebrew 前缀，所以必须把绝对路径列进来——
+/// 这正是 macOS 上此前报「platform-* 未注册」的根因（`Command::new("xfreerdp")` 找不到）。
+/// Apple 芯片前缀 `/opt/homebrew/bin`，Intel 前缀 `/usr/local/bin`。
+#[cfg(target_os = "macos")]
+const BINARIES: &[&str] = &[
+    "sdl-freerdp",
+    "/opt/homebrew/bin/sdl-freerdp",
+    "/usr/local/bin/sdl-freerdp",
+    "xfreerdp",
+    "/opt/homebrew/bin/xfreerdp",
+    "/usr/local/bin/xfreerdp",
+];
+
+/// Linux：FreeRDP 2.x 叫 xfreerdp，3.x 在部分发行版叫 xfreerdp3；Homebrew 路径不适用。
+#[cfg(not(target_os = "macos"))]
+const BINARIES: &[&str] = &["xfreerdp", "/usr/bin/xfreerdp", "xfreerdp3"];
 
 fn find_binary() -> Option<&'static str> {
     for b in BINARIES {
@@ -73,18 +91,23 @@ fn find_binary() -> Option<&'static str> {
     None
 }
 
+/// 未找到任何可用二进制时的安装提示（按平台给准确命令）。
+#[cfg(target_os = "macos")]
+pub const MISSING_HINT: &str =
+    "未找到 FreeRDP 客户端（请执行 brew install freerdp；Homebrew 未安装时先执行 brew 官网安装脚本）";
+#[cfg(not(target_os = "macos"))]
+pub const MISSING_HINT: &str = "未找到 xfreerdp（请安装 freerdp2-x11 或 freerdp3-x11）";
+
 pub struct XFreeRdpLauncher {
     binary: &'static str,
 }
 
 impl XFreeRdpLauncher {
-    /// 探测本机 xfreerdp；找不到返回明确错误（安装提示 `apt install freerdp2-x11`）。
+    /// 探测本机 FreeRDP 客户端；找不到返回带安装提示的明确错误（`MISSING_HINT`）。
     pub fn new() -> LaunchResult<Self> {
         match find_binary() {
             Some(b) => Ok(Self { binary: b }),
-            None => Err(LaunchError(
-                "未找到 xfreerdp（请安装 freerdp2-x11 或 freerdp3-x11）".into(),
-            )),
+            None => Err(LaunchError(MISSING_HINT.into())),
         }
     }
 

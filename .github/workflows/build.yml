@@ -376,6 +376,32 @@ jobs:
           kill $SRV_PID 2>/dev/null || true
           echo "macOS smoke OK: healthz / 401 / 200"
 
+      - name: FreeRDP 探测与参数校验（macOS：sdl-freerdp 可被找到且接受 Tolink 传的参数）
+        shell: bash
+        working-directory: crates/tauri-shell
+        run: |
+          set -euo pipefail
+          # 装与用户相同的 Homebrew 公式；同时提供 sdl-freerdp（SDL3 原生窗口）与 xfreerdp（X11）
+          brew install freerdp >/dev/null
+          # 复刻 platform-linux::xfreerdp::find_binary 的探测表（Apple 芯片前缀）
+          FOUND=""
+          for b in sdl-freerdp /opt/homebrew/bin/sdl-freerdp /usr/local/bin/sdl-freerdp xfreerdp /opt/homebrew/bin/xfreerdp /usr/local/bin/xfreerdp; do
+            if "$b" --version >/dev/null 2>&1; then FOUND="$b"; break; fi
+          done
+          test -n "$FOUND" || { echo "FreeRDP 探测失败：brew 装好后六个候选路径都不可执行"; exit 1; }
+          echo "found: $FOUND"
+          # 必须命中 sdl-freerdp（不依赖 XQuartz 的那个）；若命中 xfreerdp 说明优先级表错了
+          case "$FOUND" in *sdl-freerdp) ;; *) echo "优先命中了 xfreerdp（需 XQuartz），预期 sdl-freerdp"; exit 1;; esac
+          # 参数校验：把 build_args 会产出的参数集原样喂给 sdl-freerdp，指向一个不可达地址。
+          # 判据：退出码非 0 且输出里没有 "unknown option"/"unrecognized"——
+          #       即参数全部被解析器接受，失败原因只能是连不上（runner 无内网 RDP）。
+          OUT=$("$FOUND" /v:127.0.0.1:1 /u:ci /window /w:1280 /h:720 /cert:ignore /sec:tls /bpp:32 /clipboard /from:stdin </dev/null 2>&1 || true)
+          echo "$OUT" | head -n 8
+          if echo "$OUT" | grep -qi -E "unknown option|unrecognized|invalid argument"; then
+            echo "sdl-freerdp 拒绝了参数集（上面列出）"; exit 1
+          fi
+          echo "FreeRDP args OK: 参数集被 $FOUND 接受"
+
       - name: 归集产物
         shell: bash
         working-directory: crates/tauri-shell

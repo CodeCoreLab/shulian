@@ -5,6 +5,8 @@
 //! 具体实现在 platform-win / platform-linux crate；本 crate 只定义接口与数据形状。
 //! 铁律：传入的密码只用于凭据存储，绝不进入进程命令行（见 RdpOptions 注释）。
 
+use std::sync::Arc;
+
 use crate::rdp::RdpOptions;
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +58,26 @@ pub struct UnavailableLauncher;
 impl RdpLauncher for UnavailableLauncher {
     fn launch(&self, _opt: &RdpOptions) -> LaunchResult<()> {
         Err(LaunchError("当前平台未接入 RDP 后端（platform-* 未注册）".into()))
+    }
+}
+
+/// 延迟探测包装：每次 `launch()` 时才调用 `make()` 取真实后端。
+///
+/// 为什么需要：FreeRDP 这类外部客户端可能在应用运行期间才被安装（`brew install freerdp`）。
+/// 若在进程启动时探测一次并把结果固定，用户装完必须重启应用才能用；且探测失败的原因
+/// 会在固定成占位实现时被丢弃，用户只能看到无意义的「platform-* 未注册」。
+/// 包装后每次连接都重新探测：装完立即可用，失败时拿到带安装提示的原始错误。
+pub struct LazyLauncher<F: Fn() -> LaunchResult<Arc<dyn RdpLauncher>> + Send + Sync>(F);
+
+impl<F: Fn() -> LaunchResult<Arc<dyn RdpLauncher>> + Send + Sync> LazyLauncher<F> {
+    pub fn new(make: F) -> Self {
+        Self(make)
+    }
+}
+
+impl<F: Fn() -> LaunchResult<Arc<dyn RdpLauncher>> + Send + Sync> RdpLauncher for LazyLauncher<F> {
+    fn launch(&self, opt: &RdpOptions) -> LaunchResult<()> {
+        (self.0)()?.launch(opt)
     }
 }
 
@@ -113,4 +135,59 @@ pub struct PortRule {
     /// 防火墙规则名前缀（现版 `RemoteDesktopPlus-RDP-`）。
     pub rule_prefix: String,
     pub port: u16,
+}
+
+#[cfg(test)]
+mod lazy_launcher_tests {
+    use super::*;
+
+    fn opts() -> RdpOptions {
+        crate::rdp::RdpOptions {
+            host: "10.9.9.9".into(),
+            port: 3389,
+            user_name: "u".into(),
+            secret: String::new(),
+            width: None,
+            height: None,
+            redirect_local_drive: false,
+            local_drive_letter: String::new(),
+            force_console: false,
+            redirect_clipboard: false,
+            advanced: crate::rdp::AdvancedOptions::default(),
+        }
+    }
+
+    /// 探测失败时，原始错误（含安装提示）必须原样到达调用方。
+    /// 旧行为是退化成 UnavailableLauncher 并丢弃原因——本用例在那之下会 FAIL。
+    #[test]
+    fn propagates_probe_error_verbatim() {
+        let l = LazyLauncher::new(|| Err(LaunchError("未找到 FreeRDP（brew install freerdp）".into())));
+        let err = l.launch(&opts()).unwrap_err();
+        assert_eq!(err.0, "未找到 FreeRDP（brew install freerdp）");
+    }
+
+    /// 探测结果不缓存：前一次失败、后一次成功，第二次 launch 必须成功走真实后端。
+    #[test]
+    fn re_probes_on_every_launch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let l = LazyLauncher::new(move || {
+            if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                Err(LaunchError("not yet".into()))
+            } else {
+                Ok(Arc::new(OkLauncher) as Arc<dyn RdpLauncher>)
+            }
+        });
+        assert!(l.launch(&opts()).is_err());
+        assert!(l.launch(&opts()).is_ok());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct OkLauncher;
+    impl RdpLauncher for OkLauncher {
+        fn launch(&self, _opt: &RdpOptions) -> LaunchResult<()> {
+            Ok(())
+        }
+    }
 }

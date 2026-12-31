@@ -1315,10 +1315,12 @@ pub fn platform_launcher() -> Arc<dyn RdpLauncher> {
 
 #[cfg(not(windows))]
 pub fn platform_launcher() -> Arc<dyn RdpLauncher> {
-    match shulian_platform_linux::XFreeRdpLauncher::new() {
-        Ok(l) => Arc::new(l),
-        Err(_) => Arc::new(shulian_core::platform::UnavailableLauncher),
-    }
+    // 每次连接时重新探测 FreeRDP：用户在应用运行期间 `brew install freerdp` 后无需重启即可用；
+    // 探测失败时把带安装提示的原始错误透传给前端，不再退化成「platform-* 未注册」。
+    Arc::new(shulian_core::platform::LazyLauncher::new(|| {
+        shulian_platform_linux::XFreeRdpLauncher::new()
+            .map(|l| Arc::new(l) as Arc<dyn RdpLauncher>)
+    }))
 }
 
 /// 平台本机远程桌面管理工厂：Windows 走 helper（写）+ 注册表（读）；其他平台占位。
