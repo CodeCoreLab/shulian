@@ -1,6 +1,6 @@
 [package]
 name = "shulian-platform-linux"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 description = "Tolink Linux 平台层：xfreerdp 拉起 + machine-id 派生的 L1$ 本机保护器"
 

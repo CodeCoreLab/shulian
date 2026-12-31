@@ -1,6 +1,6 @@
 [package]
 name = "shulian-platform-win"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2021"
 
 [target.'cfg(windows)'.dependencies]
