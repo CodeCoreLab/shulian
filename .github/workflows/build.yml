@@ -365,12 +365,23 @@ jobs:
           codesign --force --deep --sign - "$APP"
           # 第三步：签名完整性必须是 good —— 这是 dmg 里 .app 的状态，也是用户拿到的状态
           codesign --verify --deep --strict "$APP" && echo "ad-hoc signature: OK"
-          # 第四步：用签过名的 .app 打 dmg（tauri bundle 不重新编译，只打包）。
-          # --bundles 必须同时含 app：bundler 的 dmg 逻辑是「若本次 bundle 列表不含 app 就重新生成 .app」，
-          # 只写 dmg 会把刚签名的 .app 覆盖掉；列表含 app 时它直接复用磁盘上现有的 .app。
-          tauri bundle --target "$TGT" --bundles app,dmg
+          # 第四步：用签过名的 .app 打 dmg。
+          # 不用 `tauri bundle`：实测无论 --bundles 写 dmg 还是 app,dmg，它都会在内部重新生成 .app，
+          # 把上一步刚签好的签名覆盖掉（日志特征：签名 OK 之后又出现一次 "Bundling Tolink.app"）。
+          # 改用 hdiutil 直接打包，Tauri 不再有介入机会。布局与标准 dmg 一致：app + /Applications 快捷方式。
+          DMG_DIR="target/$TGT/release/bundle/dmg"
+          mkdir -p "$DMG_DIR"
+          ARCH_TAG=$(echo "$TGT" | sed -E 's/^x86_64.*/x64/; s/^aarch64.*/arm64/')
+          VER=$(python3 -c "import json;print(json.load(open('tauri.conf.json'))['version'])")
+          DMG="$DMG_DIR/tolink-$VER-macos-$ARCH_TAG.dmg"
+          STAGE=$(mktemp -d "$RUNNER_TEMP/dmg-stage.XXXXXX")
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          rm -f "$DMG"
+          hdiutil create -quiet -volname "Tolink" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          test -s "$DMG"
+          echo "dmg: $DMG"
           # 复核：dmg 里的 .app 仍是签名完整状态（挂载后验签，再卸载）
-          DMG=$(ls "target/$TGT/release/bundle/dmg/"*.dmg | head -n 1)
           MNT=$(mktemp -d "$RUNNER_TEMP/mnt.XXXXXX")
           hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MNT" "$DMG"
           codesign --verify --deep --strict "$MNT/"*.app && echo "dmg .app signature: OK"
