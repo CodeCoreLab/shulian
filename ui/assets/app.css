@@ -217,19 +217,45 @@ html, body {
 .conn-form-card { position: sticky; top: 0; padding: 22px 22px 20px; }
 .conn-form-card .pane-title { margin: 0 0 16px; }
 .field-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
-.conn-form-card .field { margin-bottom: 12px; }
+.conn-form-card .field { margin-bottom: 12px; min-width: 0; }
+/* sl-input 自带最小宽度，放在 grid 单元里会撑破卡片右边界（1366 并排档实测溢出 36px）——显式放开 */
+.conn-form-card sl-input { min-width: 0; width: 100%; }
 .conn-form-card .field label { font-size: var(--fs-eyebrow); color: var(--sl-ink-muted); font-weight: 500; }
 .conn-form-card .form-actions { margin-top: 6px; }
 .conn-form-card .form-actions sl-button { flex: 1; }
 .conn-form-card .form-actions sl-button::part(base) { width: 100%; }
 
-/* 窄窗口：表单堆到列表上方，双列并排；表格列多，横向滚动 */
+/* 窄窗口：表单堆到列表上方；表格列多，横向滚动。
+   断点 1320 保持原值——实测并排时列表列最少 ~770px（8 列 + 操作列 156，≤1250 已隐藏「分组」、
+   ≤1500 已隐藏「最近连接」），加表单 280 + 间距 16 + 内边距 56 → 视口 ≥1122 理论可并排，
+   但 1241–1280 实测操作列仍溢出 18–33px（Shoelace 按钮/图标有固定宽度，无法再压），再往下压断点
+   只会把「更多」按钮挤出可视区。
+   用户反馈的真问题不是断点高低，而是堆叠后「表单占满首屏、列表被顶到下面」（1280/1300 视口，
+   Tauri 窗口边框 + 系统缩放会让 CSS 视口小于屏幕分辨率）。本档把表单压成紧凑横排：
+   卡片自身变 4 列 grid，6 个字段排成 2 行（第 1 行 主机 | 端口+用户名 | 密码，第 2 行 分组+备注），
+   表单高度从 ~480px 压到 ~220px，列表首屏即可见。 */
 @media (max-width: 1320px) {
-  .conn-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .conn-form-card { position: static; }
-  .conn-form-card .field-row2 { grid-template-columns: 1fr 1fr 1fr; }
-  .conn-form-card .form-actions sl-button { flex: 0 0 auto; min-width: 120px; }
+  .conn-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .conn-form-card {
+    position: static; padding: 16px 18px 14px;
+    /* 4 列 grid：标题 + 按钮 span 整行；独立 field 占 1 列，row2 容器占 2 列（内含 2 个字段） */
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 12px; align-items: end;
+  }
+  .conn-form-card .pane-title { grid-column: 1 / -1; margin: 0 0 10px; font-size: var(--fs-section); }
+  /* 独立 field（主机 / 密码）各占 1 列；row2 容器占 2 列（内含端口+用户名 / 分组+备注） */
+  .conn-form-card > .field { margin-bottom: 8px; }
+  .conn-form-card > .field-row2 { grid-column: span 2; gap: 0 12px; }
+  .conn-form-card .form-actions { grid-column: 1 / -1; margin-top: 2px; }
+  .conn-form-card .form-actions sl-button { flex: 0 0 auto; min-width: 110px; }
   .conn-form-card .form-actions sl-button::part(base) { width: auto; }
+}
+/* 1321–1400：并排，但压缩表单列给列表让位。
+   表单列 280px 装不下两列 sl-input（Shoelace 输入框内部有最小宽度，会撑破卡片右边界），
+   故此档字段改单列竖排；操作列保持 156px——压缩会把「更多」下拉按钮挤出可视区。 */
+@media (min-width: 1321px) and (max-width: 1400px) {
+  .conn-layout { grid-template-columns: 280px minmax(0, 1fr); gap: 16px; }
+  .conn-form-card { padding: 18px 18px 16px; }
+  .conn-form-card .field-row2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .conn-form-card .field-row2 { grid-template-columns: 1fr; }
