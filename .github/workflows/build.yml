@@ -338,7 +338,7 @@ jobs:
         run: |
           set -euo pipefail
           cd crates/tauri-shell
-          cargo tauri build --target ${{ matrix.target }}
+          cargo tauri build --target ${{ matrix.target }} --bundles dmg
 
       - name: 产物校验 + 冒烟（服务可启动、healthz 200）
         shell: bash
