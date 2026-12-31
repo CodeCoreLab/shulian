@@ -151,6 +151,9 @@ jobs:
             tar -czf "dist/tolink-${VER}-${{ matrix.rid }}.tar.gz" -C "$PKG" shulian-server shulian-helper
             rm -rf "$PKG"
             tar -tzvf "dist/tolink-${VER}-${{ matrix.rid }}.tar.gz"
+            # 桌面包：.deb（应用菜单入口 + apt 管理）与 AppImage（免安装）。脚本见 scripts/package_linux.sh
+            sudo apt-get install -y -qq fakeroot dpkg-dev >/dev/null 2>&1 || true
+            bash scripts/package_linux.sh "${{ matrix.rid }}" "$OUT/${{ matrix.server_bin }}" "$OUT/${{ matrix.helper_bin }}" dist "$VER"
           fi
           cd dist && find . -maxdepth 1 -type f ! -name "SHA256SUMS-*" -print0 | xargs -0 -r sha256sum | sed 's#\./##' > SHA256SUMS-${{ matrix.rid }}.txt
           ls -lh
@@ -306,6 +309,8 @@ jobs:
           path: |
             dist/SHA256SUMS-${{ matrix.rid }}.txt
             dist/tolink-*.tar.gz
+            dist/tolink-*.deb
+            dist/tolink-*.AppImage
           if-no-files-found: error
 
   build-macos:
@@ -526,7 +531,7 @@ jobs:
           mkdir -p dist/setup
           # merge-multiple 后 win 产物的 release/ 目录落到 dist/release/
           cp dist/release/*-setup.exe dist/release/*-win-x64.zip dist/setup/ 2>/dev/null || true
-          cp dist/tolink-*.tar.gz dist/setup/ 2>/dev/null || true
+          cp dist/tolink-*.tar.gz dist/tolink-*.deb dist/tolink-*.AppImage dist/setup/ 2>/dev/null || true
           cp dist/tolink-*.dmg dist/setup/ 2>/dev/null || true
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}" = "true" ]; then
             cp dist/release/update.json dist/release/update.json.sig dist/setup/
@@ -553,6 +558,8 @@ jobs:
             dist/setup/*.exe
             dist/setup/*.zip
             dist/setup/*.tar.gz
+            dist/setup/*.deb
+            dist/setup/*.AppImage
             dist/setup/*.dmg
             dist/setup/update.json
             dist/setup/update.json.sig
