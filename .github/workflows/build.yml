@@ -7,6 +7,7 @@ name: build
 #              + shulian.exe（Tauri 2 壳，独立 workspace，需 MSVC）
 #   * linux-*：shulian-server（含 platform-linux xfreerdp）+ shulian-helper
 # - smoke：win 产物起服务 → /healthz 200 → 无令牌 401 → 带令牌 200 → 启动密码门禁 423→解锁→200
+# - macos：macos runner 编译 Tauri 壳并打 dmg（x64 + Apple Silicon），起服务冒烟后挂到 Release
 # - 手动触发（workflow_dispatch）时把 dist/* 挂到 Release（prerelease）
 
 on:
@@ -297,9 +298,99 @@ jobs:
             dist/tolink-*.tar.gz
           if-no-files-found: error
 
+  build-macos:
+    name: build-macos-${{ matrix.arch }}
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-apple-darwin
+          - arch: arm64
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+      - uses: taiki-e/setup-action@v2
+        with:
+          tool: cargo-tauri-cli
+
+      - name: 生成 macOS 图标
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet pillow
+          python3 scripts/make_icns.py
+          test -f crates/tauri-shell/icons/icon.icns
+
+      - name: 编译 Tauri 壳并打包 dmg（GitHub hosted runner）
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd crates/tauri-shell
+          cargo tauri build --target ${{ matrix.target }}
+
+      - name: 产物校验 + 冒烟（服务可启动、healthz 200）
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE="target/${{ matrix.target }}/release/bundle"
+          ls -la "$BUNDLE" "$BUNDLE/dmg" || true
+          DMG=$(ls "$BUNDLE"/dmg/*.dmg | head -n 1)
+          test -n "$DMG" && test -f "$DMG"
+          test -f "target/${{ matrix.target }}/release/shulian" || { echo "壳二进制缺失"; exit 1; }
+          file "target/${{ matrix.target }}/release/shulian" | grep -q "Mach-O" || { echo "非 Mach-O 产物"; exit 1; }
+          # 冒烟：直接跑壳外的本地服务二进制（同一 workspace 已随壳编译）
+          ( cd ../.. && cargo build --release --locked --target ${{ matrix.target }} -p shulian-server )
+          SRV="../../target/${{ matrix.target }}/release/shulian-server"
+          file "$SRV" | grep -q "Mach-O"
+          export SHULIAN_DB="$RUNNER_TEMP/smoke-macos.db"
+          "$SRV" --port 18997 > "$RUNNER_TEMP/smoke.out" 2>&1 &
+          SRV_PID=$!
+          for i in $(seq 1 40); do
+            sleep 0.5
+            curl -fsS http://127.0.0.1:18997/healthz && break || true
+          done
+          curl -fsS http://127.0.0.1:18997/healthz | grep -q ok || { cat "$RUNNER_TEMP/smoke.out"; echo "healthz 失败"; exit 1; }
+          TOKEN=$(grep -m1 '^SHULIAN_URL ' "$RUNNER_TEMP/smoke.out" | sed 's/.*#token=//')
+          test -n "$TOKEN"
+          CODE_NOAUTH=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18997/api/state)
+          CODE_AUTH=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Shulian-Token: $TOKEN" http://127.0.0.1:18997/api/state)
+          echo "noauth=$CODE_NOAUTH auth=$CODE_AUTH"
+          test "$CODE_NOAUTH" = 401 && test "$CODE_AUTH" = 200
+          kill $SRV_PID 2>/dev/null || true
+          echo "macOS smoke OK: healthz / 401 / 200"
+
+      - name: 归集产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VER=$(python3 -c "import re,pathlib; print(re.search(r'version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"', pathlib.Path('crates/core/Cargo.toml').read_text()).group(1))")
+          BUNDLE="crates/tauri-shell/target/${{ matrix.target }}/release/bundle"
+          cp "$BUNDLE"/dmg/*.dmg "dist/tolink-${VER}-macos-${{ matrix.arch }}.dmg"
+          ( cd dist && sha256sum tolink-*.dmg > "SHA256SUMS-macos-${{ matrix.arch }}.txt" && cat "SHA256SUMS-macos-${{ matrix.arch }}.txt" )
+
+      - name: 上传产物（macOS）
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS-macos-*.txt
+          if-no-files-found: error
+
   release:
     name: 归集产物（workflow_dispatch 时挂 Release）
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     steps:
@@ -313,6 +404,7 @@ jobs:
           # merge-multiple 后 win 产物的 release/ 目录落到 dist/release/
           cp dist/release/*-setup.exe dist/release/*-win-x64.zip dist/setup/ 2>/dev/null || true
           cp dist/tolink-*.tar.gz dist/setup/ 2>/dev/null || true
+          cp dist/tolink-*.dmg dist/setup/ 2>/dev/null || true
           if [ "${{ github.event_name == 'workflow_dispatch' && inputs.sign_release }}" = "true" ]; then
             cp dist/release/update.json dist/release/update.json.sig dist/setup/
           fi
@@ -338,6 +430,7 @@ jobs:
             dist/setup/*.exe
             dist/setup/*.zip
             dist/setup/*.tar.gz
+            dist/setup/*.dmg
             dist/setup/update.json
             dist/setup/update.json.sig
             dist/SHA256SUMS.txt

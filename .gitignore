@@ -17,3 +17,5 @@ Thumbs.db
 
 # 截图保留在 docs/shots（交付证据），其余临时截图不入库
 /ui-shot-*.png
+**/icons/icon.icns
+crates/tauri-shell/icons/icon.iconset/
