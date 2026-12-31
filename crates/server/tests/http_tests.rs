@@ -37,7 +37,7 @@ impl TestApp {
 
 fn state(token: &str, p: &std::path::Path) -> Arc<AppState> {
     let db = Database::open(p).unwrap();
-    let protector = AesLocalProtector::new("machine-test-002", "L1$");
+    let protector = AesLocalProtector::new(b"", "machine-test-002", "L1$");
     Arc::new(AppState {
         repo: Mutex::new(Repo::new(db, Box::new(protector))),
         token: token.to_string(),

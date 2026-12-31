@@ -26,8 +26,13 @@ pub fn build_args(opt: &RdpOptions) -> Vec<String> {
     } else {
         args.push("/f".into());
     }
-    // 自签证书是内网常态（现版 mstsc 同样不校验），显式忽略
-    args.push("/cert:ignore".into());
+    // 证书策略：默认 /cert:ignore（自签证书是内网常态）；设置打开后改 /cert:tofu——
+    // 首次连接记住指纹，之后指纹变化即拒绝，可挡住中间人。不再无条件忽略。
+    if opt.verify_server_cert {
+        args.push("/cert:tofu".into());
+    } else {
+        args.push("/cert:ignore".into());
+    }
     args.push("/sec:tls".into());
     // 颜色深度与多显示器在 FreeRDP 2.x/3.x 参数一致，映射自全局高级设置；
     // 不映射 /sound、/printer：部分 Linux 桌面缺 PulseAudio/cups 时会导致会话初始化失败。
@@ -160,6 +165,7 @@ mod tests {
             redirect_local_drive: false,
             local_drive_letter: String::new(),
             force_console: false,
+            verify_server_cert: false,
             redirect_clipboard: true,
             advanced: shulian_core::rdp::AdvancedOptions::default(),
         }
@@ -191,6 +197,15 @@ mod tests {
         assert!(args.contains(&"/h:720".to_string()));
         assert!(args.contains(&"/clipboard".to_string()));
         assert!(args.contains(&"/cert:ignore".to_string()));
+    }
+
+    #[test]
+    fn tofu_when_verify_cert_on() {
+        let mut o = opts("x");
+        o.verify_server_cert = true;
+        let args = build_args(&o);
+        assert!(args.contains(&"/cert:tofu".to_string()));
+        assert!(!args.contains(&"/cert:ignore".to_string()));
     }
 
     #[test]

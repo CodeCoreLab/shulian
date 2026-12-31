@@ -186,6 +186,8 @@
           <sl-input id="setDriveLetter" size="small" placeholder="Windows 填 * 或 D；Linux 填目录路径，如 /home/user" style="max-width:420px"></sl-input>
           <label>强制控制台模式</label>
           <div class="row-inline"><sl-switch id="setConsole"></sl-switch><span class="meta">以管理会话连接服务器的控制台（原版 /admin）</span></div>
+          <label>验证服务器证书</label>
+          <div class="row-inline"><sl-switch id="setVerifyCert"></sl-switch><span class="meta">仅 Linux / macOS：首次连接记住证书指纹，之后指纹变化即拒绝，可防中间人截获密码</span></div>
         </div>
       </div>
 

@@ -10,7 +10,7 @@ fn repo(tag: &str) -> (Repo, std::path::PathBuf) {
     p.push(format!("shulian-svc-{}-{}-{}.db", tag, std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
-    let protector = AesLocalProtector::new("machine-test-001", "L1$");
+    let protector = AesLocalProtector::new(b"", "machine-test-001", "L1$");
     (Repo::new(db, Box::new(protector)), p)
 }
 
@@ -68,7 +68,7 @@ fn master_secret_reencrypts_all_and_blocks_when_locked() {
 
     // 新实例：未解锁时 M1$ 解不开 → 整批中止（不改任何东西）
     let db2 = Database::open(&p).unwrap();
-    let mut r2 = Repo::new(db2, Box::new(AesLocalProtector::new("machine-test-001", "L1$")));
+    let mut r2 = Repo::new(db2, Box::new(AesLocalProtector::new(b"", "machine-test-001", "L1$")));
     assert!(!r2.has_master_key());
     let err = r2.remove_master_secret().unwrap_err();
     assert!(err.to_string().contains("请先解锁"));

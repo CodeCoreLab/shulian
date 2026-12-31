@@ -42,7 +42,7 @@ fn state() -> Arc<AppState> {
     p.push(format!("shulian-lhttp-{}-{}.db", std::process::id(), n));
     shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
-    let protector = AesLocalProtector::new("machine-test-003", "L1$");
+    let protector = AesLocalProtector::new(b"", "machine-test-003", "L1$");
     Arc::new(AppState {
         repo: Mutex::new(Repo::new(db, Box::new(protector))),
         token: "tok".into(),
@@ -217,7 +217,7 @@ async fn gate_blocks_business_routes_in_new_session() {
     let mk = |path: std::path::PathBuf| -> Arc<AppState> {
         let db = Database::open(&path).unwrap();
         Arc::new(AppState {
-            repo: Mutex::new(Repo::new(db, Box::new(AesLocalProtector::new("m", "L1$")))),
+            repo: Mutex::new(Repo::new(db, Box::new(AesLocalProtector::new(b"", "m", "L1$")))),
             token: "tok".into(),
             launcher: Arc::new(shulian_core::platform::UnavailableLauncher),
             admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),

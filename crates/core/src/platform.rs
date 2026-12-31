@@ -152,6 +152,7 @@ mod lazy_launcher_tests {
             redirect_local_drive: false,
             local_drive_letter: String::new(),
             force_console: false,
+            verify_server_cert: false,
             redirect_clipboard: false,
             advanced: crate::rdp::AdvancedOptions::default(),
         }

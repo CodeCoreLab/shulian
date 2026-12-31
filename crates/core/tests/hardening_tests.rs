@@ -19,7 +19,7 @@ fn temp_db(tag: &str) -> std::path::PathBuf {
 fn repo_at(p: &std::path::Path) -> Repo {
     Repo::new(
         Database::open(p).unwrap(),
-        Box::new(AesLocalProtector::new("m-hard", "L1$")),
+        Box::new(AesLocalProtector::new(b"", "m-hard", "L1$")),
     )
 }
 
@@ -53,7 +53,7 @@ fn master_locked_blocks_new_secret_but_allows_metadata_edit() {
 
     // 重启/新会话 = master_key=None（未解锁）
     let db2 = Database::open(&p).unwrap();
-    let mut r2 = Repo::new(db2, Box::new(AesLocalProtector::new("m-hard", "L1$")));
+    let mut r2 = Repo::new(db2, Box::new(AesLocalProtector::new(b"", "m-hard", "L1$")));
     assert!(r2.is_master_configured() && !r2.has_master_key());
 
     // 写非空密码必须被拒，防止 M1$ 库里混入只能在本机解的 D1$/L1$ 密文

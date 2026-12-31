@@ -18,7 +18,7 @@ fn repo(tag: &str) -> (Repo, std::path::PathBuf) {
     ));
     shulian_core::db::cleanup_test_files(&p);
     let db = Database::open(&p).unwrap();
-    (Repo::new(db, Box::new(AesLocalProtector::new("m-l", "L1$"))), p)
+    (Repo::new(db, Box::new(AesLocalProtector::new(b"", "m-l", "L1$"))), p)
 }
 
 const T0: i64 = 1_800_000_000;
@@ -42,7 +42,7 @@ fn configure_then_gate_closed_until_unlock() {
     // 重开（新 Repo 实例 = 新进程会话）：门禁关
     drop(r);
     let db = Database::open(&p).unwrap();
-    let mut r2 = Repo::new(db, Box::new(AesLocalProtector::new("m-l", "L1$")));
+    let mut r2 = Repo::new(db, Box::new(AesLocalProtector::new(b"", "m-l", "L1$")));
     assert!(!r2.launch_gate_open());
     assert_eq!(r2.unlock_launch("wrong", T0), LaunchUnlock::Wrong { remaining: 4 });
     assert!(!r2.launch_gate_open());
@@ -71,7 +71,7 @@ fn five_failures_lock_and_persist_across_restart() {
     // 重启（换 Repo）仍锁：计数与截止时间已落库
     drop(r);
     let db = Database::open(&p).unwrap();
-    let mut r2 = Repo::new(db, Box::new(AesLocalProtector::new("m-l", "L1$")));
+    let mut r2 = Repo::new(db, Box::new(AesLocalProtector::new(b"", "m-l", "L1$")));
     assert_eq!(r2.unlock_launch("right-pw", T0 + 59), LaunchUnlock::Locked { seconds: 1 });
     // 过锁定期后正确密码通过，失败计数清零
     assert_eq!(r2.unlock_launch("right-pw", T0 + 61), LaunchUnlock::Ok);

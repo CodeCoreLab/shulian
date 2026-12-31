@@ -17,6 +17,8 @@ pub mod keys {
     pub const OPTION_REDIRECT_DRIVE: &str = "options.redirect_drive";
     pub const OPTION_LOCAL_DRIVE_LETTER: &str = "options.local_drive_letter";
     pub const OPTION_FORCE_CONSOLE: &str = "options.force_console";
+    /// Linux xfreerdp 专用：验证 RDP 服务器证书（/cert:tofu），默认关闭沿用 /cert:ignore。
+    pub const OPTION_VERIFY_SERVER_CERT: &str = "options.verify_server_cert";
     pub const OPTION_REDIRECT_CLIPBOARD: &str = "options.redirect_clipboard";
     pub const OPTION_SORT_MODE: &str = "options.sort_mode";
     pub const OPTION_GROUP_OVERRIDES: &str = "options.group_overrides";
@@ -80,6 +82,16 @@ impl Database {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
+        }
+        // Unix：db 文件只允许本用户读写（默认 0644 会让同机其他用户读到密文）。
+        // 预创建用 0600；文件已存在时 OpenOptions 的 mode 被忽略，故再 set_permissions 兜底。
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&path) {
+                drop(f);
+            }
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
         let conn = Connection::open(&path)?;
         let db = Self { path, conn };

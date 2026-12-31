@@ -92,12 +92,25 @@ pub fn aes_gcm_decrypt(cipher_b64: &str, key: &[u8; KEY_BYTES]) -> Result<String
     String::from_utf8(plain).map_err(|e| CryptoError::BadFormat(e.to_string()))
 }
 
-/// 本机密钥：`SHA256(machine_id || "remote-desktop-plus/v1")`，与机器绑定。
+/// 本机密钥（v1，仅 machine-id）：`SHA256(machine_id || "remote-desktop-plus/v1")`。
 /// 域串与 B′ 分支（Linux 信创版）逐字节一致：老 L1$ 密文可直接解。
+/// **已废弃**：machine-id 全用户可读，同机其他用户拿到 db 即可解密。仅保留用于解密旧密文。
 pub fn local_key(machine_id: &str) -> [u8; KEY_BYTES] {
     let mut h = Sha256::new();
     h.update(machine_id.as_bytes());
     h.update(b"remote-desktop-plus/v1");
+    h.finalize().into()
+}
+
+/// 本机密钥 v2：`SHA256(user_secret || machine_id || "remote-desktop-plus/v2")`。
+/// `user_secret` 是用户数据目录下 0600 的 32 字节随机文件，与 machine-id 一起派生，
+/// 同机其他用户即使读到 db 和 machine-id 也缺 user_secret，解不开。
+/// 域串带 `/v2` 与 v1 隔离，两把钥匙不会碰撞。
+pub fn local_key_v2(user_secret: &[u8], machine_id: &str) -> [u8; KEY_BYTES] {
+    let mut h = Sha256::new();
+    h.update(user_secret);
+    h.update(machine_id.as_bytes());
+    h.update(b"remote-desktop-plus/v2");
     h.finalize().into()
 }
 
@@ -151,17 +164,27 @@ pub fn random_bytes_12() -> [u8; 12] {
     out
 }
 
-/// 平台无关的「本机加密」实现（Linux 走 machine-id，测试用内存密钥）。
+/// 平台无关的「本机加密」实现（Linux 走 user_secret + machine-id，测试用内存密钥）。
 /// 打包格式与 M1$ 相同：`base64(nonce || tag || cipher)`，便于共用解密逻辑。
+///
+/// 持两把钥匙：`key`（v2，加密与首选解密）+ `legacy_key`（v1，仅 machine-id，解密回退）。
+/// 老密文用 v1 钥解开后在下次 `protect` 时自动写成 v2 密文——无需显式迁移；
+/// v1/v2 域串不同，用错钥匙只会解密失败（AES-256-GCM 认证标签），不会得到垃圾明文。
 pub struct AesLocalProtector {
     key: [u8; KEY_BYTES],
+    legacy_key: Option<[u8; KEY_BYTES]>,
     prefix: &'static str,
 }
 
 impl AesLocalProtector {
-    pub fn new(machine_id: &str, prefix: &'static str) -> Self {
+    /// `user_secret` 为空时退化为「只有 v1 钥」（保持旧行为，供测试与极端环境）。
+    pub fn new(user_secret: &[u8], machine_id: &str, prefix: &'static str) -> Self {
+        if user_secret.is_empty() {
+            return Self { key: local_key(machine_id), legacy_key: None, prefix };
+        }
         Self {
-            key: local_key(machine_id),
+            key: local_key_v2(user_secret, machine_id),
+            legacy_key: Some(local_key(machine_id)),
             prefix,
         }
     }
@@ -172,7 +195,13 @@ impl LocalProtector for AesLocalProtector {
         aes_gcm_encrypt(plain, &self.key)
     }
     fn unprotect(&self, cipher_b64: &str) -> Result<String> {
-        aes_gcm_decrypt(cipher_b64, &self.key)
+        match aes_gcm_decrypt(cipher_b64, &self.key) {
+            Ok(p) => Ok(p),
+            Err(e) => match &self.legacy_key {
+                Some(k) => aes_gcm_decrypt(cipher_b64, k).map_err(|_| e),
+                None => Err(e),
+            },
+        }
     }
     fn prefix(&self) -> &'static str {
         self.prefix
@@ -224,6 +253,38 @@ mod tests {
         let mut raw = B64.decode(&c).unwrap();
         raw[20] ^= 0xff;
         assert!(aes_gcm_decrypt(&B64.encode(&raw), &key).is_err());
+    }
+
+    /// v2 保护器必须能解 v1（仅 machine-id）旧密文——这是「无需显式迁移」的保证。
+    #[test]
+    fn v2_protector_decrypts_v1_ciphertext() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let v1 = AesLocalProtector::new(b"", "mid", "L1$");
+        let v2 = AesLocalProtector::new(secret, "mid", "L1$");
+        let legacy_cipher = v1.protect("rdp-pass").unwrap();
+        assert_eq!(v2.unprotect(&legacy_cipher).unwrap(), "rdp-pass");
+    }
+
+    /// 解开旧密文后再加密，必须产出只有 v2 能解的密文（自动升级，不再依赖 machine-id 单独可解）。
+    #[test]
+    fn v2_reencrypt_upgrades_and_v1_cannot_read() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let v1 = AesLocalProtector::new(b"", "mid", "L1$");
+        let v2 = AesLocalProtector::new(secret, "mid", "L1$");
+        let plain = v2.unprotect(&v1.protect("rdp-pass").unwrap()).unwrap();
+        let upgraded = v2.protect(&plain).unwrap();
+        assert!(v1.unprotect(&upgraded).is_err(), "v1 不应能解 v2 密文");
+        assert_eq!(v2.unprotect(&upgraded).unwrap(), "rdp-pass");
+    }
+
+    /// 不同用户 secret 派生不同密钥：拿到 db + machine-id 但没有 .secret 的同机用户解不开。
+    #[test]
+    fn v2_keys_differ_per_user_secret() {
+        let a = AesLocalProtector::new(b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "mid", "L1$");
+        let b = AesLocalProtector::new(b"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "mid", "L1$");
+        let c = a.protect("secret").unwrap();
+        assert!(b.unprotect(&c).is_err());
+        assert_ne!(local_key_v2(b"aaaa", "mid"), local_key_v2(b"bbbb", "mid"));
     }
 
     #[test]

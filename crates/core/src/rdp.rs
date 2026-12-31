@@ -89,6 +89,8 @@ pub struct RdpOptions {
     pub redirect_local_drive: bool,
     pub local_drive_letter: String,
     pub force_console: bool,
+    /// 仅 xfreerdp 生效：true → /cert:tofu，false → /cert:ignore。安全策略，不允许分组覆盖。
+    pub verify_server_cert: bool,
     pub redirect_clipboard: bool,
     /// 17 个 mstsc 原生项（全局设置，无分组覆盖）。
     pub advanced: AdvancedOptions,
@@ -225,6 +227,7 @@ pub struct GlobalDefaults {
     pub redirect_local_drive: bool,
     pub local_drive_letter: String,
     pub force_console: bool,
+    pub verify_server_cert: bool,
     pub redirect_clipboard: bool,
     pub advanced: AdvancedOptions,
 }
@@ -237,6 +240,7 @@ impl Default for GlobalDefaults {
             redirect_local_drive: true,
             local_drive_letter: ALL_DRIVES.into(),
             force_console: false,
+            verify_server_cert: false,
             redirect_clipboard: true,
             advanced: AdvancedOptions::default(),
         }
@@ -305,6 +309,7 @@ pub fn effective_options(
         redirect_local_drive,
         local_drive_letter,
         force_console: global.force_console,
+        verify_server_cert: global.verify_server_cert,
         redirect_clipboard,
         advanced: global.advanced.clone(),
     }
@@ -325,6 +330,7 @@ mod tests {
             redirect_local_drive: true,
             local_drive_letter: "*".into(),
             force_console: false,
+            verify_server_cert: false,
             redirect_clipboard: true,
             advanced: AdvancedOptions::default(),
         }
@@ -477,6 +483,7 @@ mod tests {
             redirect_local_drive: true,
             local_drive_letter: "*".into(),
             force_console: false,
+            verify_server_cert: false,
             redirect_clipboard: true,
             advanced: AdvancedOptions::default(),
         };

@@ -293,6 +293,7 @@ async function loadSettings() {
   $("setDriveLetter").value = d.local_drive_letter || "*";
   $("setClipboard").checked = !!d.redirect_clipboard;
   $("setConsole").checked = !!d.force_console;
+  $("setVerifyCert").checked = !!d.verify_server_cert;
   $("setSortMode").value = d.sort_mode || "manual";
   $("setCloseToTray").checked = d.close_to_tray !== false;
   $("setMinimizeToTray").checked = d.minimize_to_tray !== false;
@@ -325,6 +326,7 @@ function collectSettings() {
     redirect_drive: !!$("setRedirectDrive").checked,
     local_drive_letter: $("setDriveLetter").value.trim() || "*",
     force_console: !!$("setConsole").checked,
+    verify_server_cert: !!$("setVerifyCert").checked,
     redirect_clipboard: !!$("setClipboard").checked,
     sort_mode: $("setSortMode").value || "manual",
     close_to_tray: !!$("setCloseToTray").checked,

@@ -56,6 +56,35 @@ fn fallback_persisted_id() -> String {
     "machine-id-missing".to_string()
 }
 
+/// 用户级随机 secret：`$XDG_DATA_HOME/tolink/.secret`（无 XDG 时 `~/.local/share/tolink/.secret`），
+/// 32 字节 /dev/urandom，0600。与 machine-id 一起派生 L1$ v2 密钥——machine-id 全用户可读，
+/// 单靠它同机其他用户拿到 db 就能解密；加上只有本用户能读的 secret 后则不能。
+/// 读不到也生成不了时返回空 Vec，调用方退化为 v1（仅 machine-id），不会用占位常量。
+pub fn user_secret() -> Vec<u8> {
+    let dir = match std::env::var("XDG_DATA_HOME") {
+        Ok(d) if !d.is_empty() => std::path::PathBuf::from(d).join("tolink"),
+        _ => std::path::PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".into()))
+            .join(".local/share/tolink"),
+    };
+    let path = dir.join(".secret");
+    if let Ok(b) = std::fs::read(&path) {
+        if b.len() == 32 {
+            return b;
+        }
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let mut raw = [0u8; 32];
+    use std::io::Read;
+    let mut f = std::fs::File::open("/dev/urandom").ok()?;
+    f.read_exact(&mut raw).ok()?;
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true).create(true).truncate(true).mode(0o600).open(&path).ok()?;
+    out.write_all(&raw).ok()?;
+    raw.to_vec()
+}
+
 /// 本机 L1$ 是否可用（machine-id 真存在）。
 pub fn l1_available() -> bool {
     !machine_id().is_empty()

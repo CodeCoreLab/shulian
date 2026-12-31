@@ -50,7 +50,7 @@ impl RdpLauncher for RecordingLauncher {
 
 fn state_with(db_path: &std::path::Path, token: &str, launcher: Arc<RecordingLauncher>) -> Arc<AppState> {
     let db = Database::open(db_path).unwrap();
-    let protector = AesLocalProtector::new("machine-feat-001", "L1$");
+    let protector = AesLocalProtector::new(b"", "machine-feat-001", "L1$");
     Arc::new(AppState {
         repo: Mutex::new(Repo::new(db, Box::new(protector))),
         token: token.to_string(),
@@ -598,7 +598,7 @@ async fn settings_route_triggers_change_hook_and_validates_resolution() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_cb = seen.clone();
     let state = Arc::new(AppState {
-        repo: Mutex::new(Repo::new(db, Box::new(AesLocalProtector::new("m", "L1$")))),
+        repo: Mutex::new(Repo::new(db, Box::new(AesLocalProtector::new(b"", "m", "L1$")))),
         token: "tok".into(),
         launcher: Arc::new(RecordingLauncher::new()),
         admin: Arc::new(shulian_core::platform::UnavailableServerAdmin),

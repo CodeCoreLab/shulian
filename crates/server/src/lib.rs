@@ -502,6 +502,7 @@ struct GlobalDefaultsView {
     redirect_drive: bool,
     local_drive_letter: String,
     force_console: bool,
+    verify_server_cert: bool,
     redirect_clipboard: bool,
     advanced: shulian_core::rdp::AdvancedOptions,
 }
@@ -513,6 +514,7 @@ impl GlobalDefaultsView {
             redirect_drive: s.redirect_drive,
             local_drive_letter: s.local_drive_letter.clone(),
             force_console: s.force_console,
+            verify_server_cert: s.verify_server_cert,
             redirect_clipboard: s.redirect_clipboard,
             advanced: s.advanced.clone(),
         }
@@ -525,6 +527,7 @@ impl GlobalDefaultsView {
             redirect_local_drive: self.redirect_drive,
             local_drive_letter: self.local_drive_letter.clone(),
             force_console: self.force_console,
+            verify_server_cert: self.verify_server_cert,
             redirect_clipboard: self.redirect_clipboard,
             advanced: self.advanced.clone(),
         }
@@ -568,6 +571,7 @@ struct PutSettingsReq {
     esc_to_tray: Option<bool>,
     #[serde(default)]
     topmost: Option<bool>,
+    verify_server_cert: Option<bool>,
     #[serde(default)]
     advanced: Option<Value>,
 }
@@ -622,6 +626,7 @@ async fn put_settings(State(st): State<Shared>, h: HeaderMap, Json(b): Json<PutS
     if let Some(v) = b.minimize_to_tray { s.minimize_to_tray = v; }
     if let Some(v) = b.esc_to_tray { s.esc_to_tray = v; }
     if let Some(v) = b.topmost { s.topmost = v; }
+    if let Some(v) = b.verify_server_cert { s.verify_server_cert = v; }
     if let Some(v) = b.advanced {
         let mut cur = serde_json::to_value(&s.advanced).unwrap_or_else(|_| json!({}));
         if !v.is_object() {

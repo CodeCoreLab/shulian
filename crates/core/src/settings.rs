@@ -38,6 +38,10 @@ pub struct AppSettings {
     pub minimize_to_tray: bool,
     pub esc_to_tray: bool,
     pub topmost: bool,
+    /// 仅 Linux/macOS xfreerdp 生效：true 用 `/cert:tofu`（首次信任并记住），false 用 `/cert:ignore`。
+    /// 默认 false 保持历史行为；安全敏感环境建议打开，否则中间人可截获凭据。
+    #[serde(default)]
+    pub verify_server_cert: bool,
     pub advanced: AdvancedOptions,
 }
 
@@ -55,6 +59,7 @@ impl Default for AppSettings {
             minimize_to_tray: true,
             esc_to_tray: false,
             topmost: false,
+            verify_server_cert: false,
             advanced: AdvancedOptions::default(),
         }
     }
@@ -125,6 +130,7 @@ impl AppSettings {
                 })
                 .unwrap_or(d.local_drive_letter),
             force_console: parse_bool(g(keys::OPTION_FORCE_CONSOLE), d.force_console),
+            verify_server_cert: parse_bool(g(keys::OPTION_VERIFY_SERVER_CERT), d.verify_server_cert),
             redirect_clipboard: parse_bool(g(keys::OPTION_REDIRECT_CLIPBOARD), d.redirect_clipboard),
             sort_mode: match g(keys::OPTION_SORT_MODE).as_deref() {
                 Some(v) if v.eq_ignore_ascii_case("recent") => "recent".into(),
@@ -165,6 +171,7 @@ impl AppSettings {
                 (keys::OPTION_REDIRECT_DRIVE, b(self.redirect_drive).to_string()),
                 (keys::OPTION_LOCAL_DRIVE_LETTER, self.local_drive_letter.clone()),
                 (keys::OPTION_FORCE_CONSOLE, b(self.force_console).to_string()),
+                (keys::OPTION_VERIFY_SERVER_CERT, b(self.verify_server_cert).to_string()),
                 (keys::OPTION_REDIRECT_CLIPBOARD, b(self.redirect_clipboard).to_string()),
                 (keys::OPTION_SORT_MODE, self.sort_mode.clone()),
                 (keys::OPTION_AUTO_START, b(self.auto_start).to_string()),
