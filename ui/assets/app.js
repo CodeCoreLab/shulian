@@ -169,9 +169,9 @@ function renderRows() {
       <td class="host" title="${esc(c.host)}">${esc(c.host)}</td>
       <td>${c.port}</td>
       <td>${esc(c.user_name)}</td>
-      <td>${c.group_name ? `<sl-tag size="small">${esc(c.group_name)}</sl-tag>` : ""}</td>
+      <td class="col-group">${c.group_name ? `<sl-tag size="small">${esc(c.group_name)}</sl-tag>` : ""}</td>
       <td class="remark" title="${esc(c.remark)}">${esc(c.remark)}</td>
-      <td>${relTime(c.last_connected_at)}</td>
+      <td class="col-last">${relTime(c.last_connected_at)}</td>
       <td>
         <sl-button size="small" variant="primary" data-act="connect">连接</sl-button>
         <sl-dropdown data-act="more">

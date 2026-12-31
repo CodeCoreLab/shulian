@@ -224,7 +224,7 @@ html, body {
 .conn-form-card .form-actions sl-button::part(base) { width: 100%; }
 
 /* 窄窗口：表单堆到列表上方，双列并排；表格列多，横向滚动 */
-@media (max-width: 1100px) {
+@media (max-width: 1320px) {
   .conn-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .conn-form-card { position: static; }
   .conn-form-card .field-row2 { grid-template-columns: 1fr 1fr 1fr; }
@@ -241,6 +241,8 @@ html, body {
   border-radius: var(--sl-radius-xl);
   padding: 10px 14px;
   box-shadow: var(--shadow-card-elevated);
+  /* 保险：并排时列表宽度不足不让表格静默溢出视口，改为卡片内横向滚动 */
+  overflow-x: auto;
 }
 
 /* 表格：用原生 table（Shoelace 无 table 组件），规格对齐 Controls.xaml DataGrid */
@@ -255,7 +257,14 @@ table.conn tr:last-child td { border-bottom: 0; }
 /* 行悬停 = HoverOverlayBrush（4% 墨色叠层）；不用底色，保持与 .NET 一致 */
 table.conn tr:hover td { background: rgba(11, 26, 46, .04); }
 table.conn td.host { font-weight: 600; color: var(--sl-ink); }
-table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; min-width: 160px; max-width: 280px; }
+table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; min-width: 140px; max-width: 240px; }
+/* 表格 10 列，单元格内边距取 10px（.NET DataGrid 的 14px 在并排 / 1100px 堆叠下都会把「操作」列挤出可视区） */
+table.conn th, table.conn td { padding-left: 10px; padding-right: 10px; }
+/* 列裁剪：宽度不足时先隐藏两个次要列，备注列（用户识别连接的主要信息）始终保留。
+   .col-last = 「最近连接」（第 9 列），.col-group = 「分组」（第 7 列）——class 由 app.js 的 renderRows 打上。 */
+table.conn .col-last, table.conn .col-group { display: table-cell; }
+@media (max-width: 1500px) { table.conn .col-last { display: none; } }
+@media (max-width: 1250px) { table.conn .col-group { display: none; } }
 
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
 .dot.online { background: var(--sl-success); box-shadow: 0 0 0 3px var(--sl-success-soft-bg); }
