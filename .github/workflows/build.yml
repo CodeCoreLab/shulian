@@ -319,9 +319,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: macos-${{ matrix.arch }}
-      - uses: taiki-e/setup-action@v2
+      - uses: actions/setup-node@v4
         with:
-          tool: cargo-tauri-cli
+          node-version: 20
+      - name: 安装 Tauri CLI
+        shell: bash
+        run: npm install --global @tauri-apps/cli@^2
 
       - name: 生成 macOS 图标
         shell: bash
@@ -340,6 +343,7 @@ jobs:
 
       - name: 产物校验 + 冒烟（服务可启动、healthz 200）
         shell: bash
+        working-directory: crates/tauri-shell
         run: |
           set -euo pipefail
           BUNDLE="target/${{ matrix.target }}/release/bundle"
@@ -348,9 +352,9 @@ jobs:
           test -n "$DMG" && test -f "$DMG"
           test -f "target/${{ matrix.target }}/release/shulian" || { echo "壳二进制缺失"; exit 1; }
           file "target/${{ matrix.target }}/release/shulian" | grep -q "Mach-O" || { echo "非 Mach-O 产物"; exit 1; }
-          # 冒烟：直接跑壳外的本地服务二进制（同一 workspace 已随壳编译）
-          ( cd ../.. && cargo build --release --locked --target ${{ matrix.target }} -p shulian-server )
-          SRV="../../target/${{ matrix.target }}/release/shulian-server"
+          # 冒烟：编译并运行同一 workspace 的本地服务（壳内嵌的就是它）
+          cargo build --release --locked --target ${{ matrix.target }} -p shulian-server
+          SRV="target/${{ matrix.target }}/release/shulian-server"
           file "$SRV" | grep -q "Mach-O"
           export SHULIAN_DB="$RUNNER_TEMP/smoke-macos.db"
           "$SRV" --port 18997 > "$RUNNER_TEMP/smoke.out" 2>&1 &
@@ -371,13 +375,15 @@ jobs:
 
       - name: 归集产物
         shell: bash
+        working-directory: crates/tauri-shell
         run: |
           set -euo pipefail
           mkdir -p dist
-          VER=$(python3 -c "import re,pathlib; print(re.search(r'version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"', pathlib.Path('crates/core/Cargo.toml').read_text()).group(1))")
-          BUNDLE="crates/tauri-shell/target/${{ matrix.target }}/release/bundle"
-          cp "$BUNDLE"/dmg/*.dmg "dist/tolink-${VER}-macos-${{ matrix.arch }}.dmg"
-          ( cd dist && sha256sum tolink-*.dmg > "SHA256SUMS-macos-${{ matrix.arch }}.txt" && cat "SHA256SUMS-macos-${{ matrix.arch }}.txt" )
+          VER=$(python3 -c "import re,pathlib; print(re.search(r'version\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"', pathlib.Path('../core/Cargo.toml').read_text()).group(1))")
+          BUNDLE="target/${{ matrix.target }}/release/bundle"
+          mkdir -p ../../dist
+          cp "$BUNDLE"/dmg/*.dmg "../../dist/tolink-${VER}-macos-${{ matrix.arch }}.dmg"
+          ( cd ../../dist && shasum -a 256 tolink-*.dmg > "SHA256SUMS-macos-${{ matrix.arch }}.txt" && cat "SHA256SUMS-macos-${{ matrix.arch }}.txt" )
 
       - name: 上传产物（macOS）
         uses: actions/upload-artifact@v4
