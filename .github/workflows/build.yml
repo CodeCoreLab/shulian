@@ -324,7 +324,11 @@ jobs:
           node-version: 20
       - name: 安装 Tauri CLI
         shell: bash
-        run: npm install --global @tauri-apps/cli@^2
+        run: |
+          set -euo pipefail
+          npm install --global @tauri-apps/cli@^2
+          # npm 包提供的是独立可执行文件 `tauri`（不是 cargo 子命令），安装后立即校验可用
+          tauri --version
 
       - name: 生成 macOS 图标
         shell: bash
@@ -338,7 +342,7 @@ jobs:
         run: |
           set -euo pipefail
           cd crates/tauri-shell
-          cargo tauri build --target ${{ matrix.target }} --bundles dmg
+          tauri build --target ${{ matrix.target }} --bundles dmg
 
       - name: 产物校验 + 冒烟（服务可启动、healthz 200）
         shell: bash
