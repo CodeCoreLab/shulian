@@ -21,7 +21,7 @@ use shulian_core::crypto::{AesLocalProtector, LocalProtector, PREFIX_LOCAL};
 /// user_secret 为 0600 的用户级随机文件，补上 machine-id 全用户可读的缺口；老 L1$ 密文仍可解，下次保存自动升级 v2。
 /// machine-id 缺失时返回明显不可用的保护器（不会回退到弱密钥）。
 pub fn protector() -> Box<dyn LocalProtector + Send + Sync> {
-    Box::new(AesLocalProtector::new(&local::user_secret(), &local::machine_id_or_fallback(), PREFIX_LOCAL))
+    Box::new(AesLocalProtector::new(&local::user_secret().unwrap_or_default(), &local::machine_id_or_fallback(), PREFIX_LOCAL))
 }
 
 /// Linux 不往系统凭据存储写密码（xfreerdp 密码走 stdin），「修复凭证」返回 false = 无凭证被清理，
