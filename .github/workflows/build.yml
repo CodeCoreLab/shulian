@@ -213,6 +213,16 @@ jobs:
             if ((Code 18998 "POST" "/api/launch/unlock" $tok2 '{"secret":"ci-gate"}') -ne 200) { Write-Error "解锁失败"; exit 1 }
             if ((Code 18998 "GET" "/api/connections" $tok2 $null) -ne 200) { Write-Error "解锁后应 200"; exit 1 }
             Write-Host "smoke OK: healthz 200 / 401 / 200 / 重启门禁 423 -> 解锁 200"
+          # ---- UI 断言：品牌图标必须真实加载（防回归 2026-12-31 图标 404 事故）----
+          # 当时 index.html 写 src="icon.svg" 而文件在 assets/icon.svg，Tauri 加载后解析成 /icon.svg → 404 → 破图。
+          # 服务层 200/401 全绿，这类 bug 只有真实渲染才能发现。脚本见 scripts/ui_assert.cjs。
+          $env:SMOKE_URL = "http://127.0.0.1:18998/#token=$tok2"
+          Push-Location $env:RUNNER_TEMP
+          npm init -y *> $null
+          npm i playwright-core@1 --no-audit --no-fund --loglevel=error *> $null
+          Pop-Location
+          node "$env:GITHUB_WORKSPACE/scripts/ui_assert.cjs"
+          if ($LASTEXITCODE -ne 0) { Write-Error "UI 断言失败（exit $LASTEXITCODE）"; exit 1 }
           } finally {
             Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
           }
@@ -375,6 +385,41 @@ jobs:
           test "$CODE_NOAUTH" = 401 && test "$CODE_AUTH" = 200
           kill $SRV_PID 2>/dev/null || true
           echo "macOS smoke OK: healthz / 401 / 200"
+
+      - name: 签名与公证状态检查（macOS：记录 app 签名现状，Gatekeeper 评估写入摘要）
+        shell: bash
+        working-directory: crates/tauri-shell
+        run: |
+          set -uo pipefail
+          APP=$(ls -d "target/${{ matrix.target }}/release/bundle/macos/"*.app | head -n 1)
+          test -d "$APP" || { echo "未找到 .app 包"; exit 1; }
+          echo "app: $APP"
+          # 1) 代码签名完整性：ad-hoc（-）或 Developer ID 都应通过 --verify；不通过 = 包本身损坏
+          if codesign --verify --deep --strict "$APP" 2>cs.err; then
+            CS_OK=yes
+          else
+            CS_OK=no; cat cs.err
+          fi
+          # 2) 签名者：ad-hoc 时输出 "signature=adhoc"，Developer ID 时输出 "Authority=Developer ID Application: …"
+          AUTH=$(codesign -dvv "$APP" 2>&1 | grep -E "^(Authority|Signature|TeamIdentifier)=" | tr '\n' ' ' || true)
+          [ -z "$AUTH" ] && AUTH="(无 Authority 行 → ad-hoc 签名)"
+          # 3) Gatekeeper 评估：未公证的 ad-hoc 包必然 rejected（这是事实，不是失败）；
+          #    接入 Developer ID + 公证后这里会变成 accepted —— 用来确认公证流程真的生效。
+          if spctl --assess --type execute --verbose=2 "$APP" >spctl.out 2>&1; then
+            SPCTL="accepted"
+          else
+            SPCTL="rejected: $(grep -E 'rejected|source' spctl.out | head -n 1 | xargs)"
+          fi
+          {
+            echo "## macOS 签名与公证状态"
+            echo "- codesign --verify: **${CS_OK}**"
+            echo "- 签名者: \`${AUTH}\`"
+            echo "- Gatekeeper (spctl): **${SPCTL}**"
+            echo "- 含义: $( [ "$CS_OK" = yes ] && echo '包签名完整' || echo '⚠️ 签名损坏，用户必报「已损坏」') ；$( echo "$SPCTL" | grep -q accepted && echo '已通过 Gatekeeper，用户可直接双击打开' || echo '未公证，用户首次打开需 \`xattr -dr com.apple.quarantine\` 放行' )"
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 硬线：签名完整性必须是 yes（包坏了不许往下走）；公证状态只记录，不阻断
+          test "$CS_OK" = yes || { echo "签名完整性检查失败"; exit 1; }
+          echo "签名状态: verify=$CS_OK spctl=$SPCTL"
 
       - name: FreeRDP 探测与参数校验（macOS：sdl-freerdp 可被找到且接受 Tolink 传的参数）
         shell: bash
