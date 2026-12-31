@@ -330,8 +330,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet pillow
-          python3 scripts/make_icns.py
+          bash scripts/make_icns.sh
           test -f crates/tauri-shell/icons/icon.icns
 
       - name: 编译 Tauri 壳并打包 dmg（GitHub hosted runner）
