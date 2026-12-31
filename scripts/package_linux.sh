@@ -6,7 +6,7 @@
 #     rid        linux-x64 | linux-arm64
 #     server-bin 已编译的 shulian-server 路径
 #     helper-bin 已编译的 shulian-helper 路径
-#     out-dir    产物输出目录（得到 tolink-<ver>-<arch>.deb 与 tolink-<ver>-<arch>.AppImage）
+#     out-dir    产物输出目录（得到 tolink-<ver>-{amd64,arm64}.deb 与 tolink-<ver>-{x86_64,aarch64}.AppImage）
 #
 # 设计要点：
 # - 不引入 cargo-deb / fpm 等构建期依赖：用系统自带的 dpkg-deb + 手写 AppRun 组装 AppImage，
@@ -81,7 +81,7 @@ echo "deb: $DEB"
 # ---------- AppImage ----------
 # 结构：AppRun（启动脚本）+ tolink.desktop + icon.png + usr/bin/{shulian-server,shulian-helper}
 # 运行时无需 FUSE：APPIMAGE_EXTRACT_AND_RUN=1 可解压运行；也可直接 chmod +x 双击。
-AI="$OUT/tolink-$VER-$ARCH.AppImage"
+AI="$OUT/tolink-$VER-$AI_ARCH.AppImage"   # AppImage 社区惯例用 x86_64 / aarch64；.deb 用 Debian 命名 amd64 / arm64
 AISTAGE="$TMP/appimage"
 mkdir -p "$AISTAGE/usr/bin" "$AISTAGE/usr/share/applications" "$AISTAGE/usr/share/icons/hicolor/256x256/apps"
 install -m 0755 "$SRV" "$AISTAGE/usr/bin/shulian-server"
@@ -114,7 +114,7 @@ if ! command -v appimagetool >/dev/null 2>&1; then
 else
   TOOL="$(command -v appimagetool)"
 fi
-ARCH="$AI_ARCH" ARCHTAG="$AI_ARCH" "$TOOL" --no-appstream --comp gzip "$AISTAGE" "$AI"
+ARCH="$AI_ARCH" ARCHTAG="$AI_ARCH" "$TOOL" --no-appstream "$AISTAGE" "$AI"
 chmod +x "$AI"
 echo "appimage: $AI"
 
