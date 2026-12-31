@@ -288,7 +288,10 @@ jobs:
               ucfg = json.loads(zf.read("update-config.json").decode("utf-8"))
           assert ucfg["release_tag"] is None, f'update-config.json release_tag 必须为 null，实际 {ucfg["release_tag"]!r}'
           assert ucfg["repository"] == "CodeCoreLab/tolink", f'update-config.json repository 错误: {ucfg["repository"]!r}'
-          print("manifest + update-config check OK:", m["asset"], m["size"])
+          mirrors = ucfg.get("mirrors") or []
+          assert len(mirrors) >= 2 and "https://ghproxy.net" in mirrors and "https://gh-proxy.com" in mirrors, \
+              f'update-config.json 必须预置加速镜像通道: {mirrors!r}'
+          print("manifest + update-config check OK:", m["asset"], m["size"], "mirrors=", mirrors)
           PY
 
       - name: 上传产物（win-x64：含安装包与更新清单）

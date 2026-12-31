@@ -4,6 +4,11 @@
 //! - 仅 HTTPS（允许 http://127.0.0.1 / localhost 回环，供本地夹具测试）
 //! - 默认 base = https://github.com，可用 `STARCODEDEV_UPDATE_BASE_URL` /
 //!   `STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL` 覆盖（发布链与测试在用）
+//! - 内置加速镜像链：预置 `ghproxy.net`、`gh-proxy.com` 按预设顺序依次尝试；整条镜像链路最多
+//!   执行 1 次重试（共 2 轮候选遍历）；仍失败回退 GitHub 直连兜底。
+//!   镜像前缀来源优先级：环境变量 `STARCODEDEV_UPDATE_MIRRORS`（逗号/分号分隔，设为空串禁用镜像）
+//!   > `update-config.json` 的 `mirrors` 非空数组 > 内置列表。仅当直连 base 为默认 `https://github.com`
+//!   （或显式设置了 `STARCODEDEV_UPDATE_MIRRORS`）时启用镜像；指向本地回环等非 GitHub base 时不自动套镜像。
 //! - 清单元数据 30s 超时、≤1MiB；签名文件 ≤4KiB
 //! - 重定向最多 6 次；ureq 自带跟随（默认 10），我们显式设 max_redirects(6) + 每次跳转仍是 https 校验
 //!   （ureq 的每个 hop 都走同一 agent 的 TLS，因此 https 约束自动成立；http 回环仅用于测试）
@@ -18,6 +23,7 @@ use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use crate::manifest::{validate_manifest, verify_manifest, ToolConfig, UpdateManifest};
+use crate::Log;
 
 #[derive(Debug)]
 pub struct UpdaterError(pub String);
@@ -176,9 +182,95 @@ fn base_url(env_key: &str) -> String {
     std::env::var(env_key)
         .ok()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "https://github.com".to_string())
+        .unwrap_or_else(|| GITHUB_BASE.to_string())
         .trim_end_matches('/')
         .to_string()
+}
+
+const GITHUB_BASE: &str = "https://github.com";
+/// 镜像链路最大重试次数（1 = 首轮失败后整条镜像链再完整跑 1 轮，随后回退直连）。
+const MAX_MIRROR_RETRIES: usize = 1;
+/// 预置 GitHub 加速镜像前缀（与 C# UpdateChecker.BuiltInMirrors 一致）。
+pub const BUILTIN_MIRRORS: [&str; 2] = ["https://ghproxy.net", "https://gh-proxy.com"];
+
+/// 构造镜像路由候选前缀：`<镜像前缀>/<直连 base>`，按预设顺序去重。
+/// 非 HTTPS（非回环 HTTP）或非法地址直接忽略，不进入候选。
+pub fn build_mirror_bases(direct_base: &str, cfg: &ToolConfig) -> Vec<String> {
+    let direct = direct_base.trim_end_matches('/');
+    let configured = std::env::var("STARCODEDEV_UPDATE_MIRRORS").ok();
+    let prefixes: Vec<String> = match configured {
+        Some(raw) => raw
+            .split([',', ';'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        None => {
+            if !direct.eq_ignore_ascii_case(GITHUB_BASE) {
+                return Vec::new();
+            }
+            match cfg.mirrors.as_ref().filter(|v| !v.is_empty()) {
+                Some(list) => list.clone(),
+                None => BUILTIN_MIRRORS.iter().map(|s| s.to_string()).collect(),
+            }
+        }
+    };
+
+    let mut out: Vec<String> = Vec::new();
+    for raw in prefixes {
+        let prefix = raw.trim().trim_end_matches('/');
+        if prefix.is_empty() {
+            continue;
+        }
+        let candidate = format!("{prefix}/{direct}");
+        if candidate.eq_ignore_ascii_case(&format!("{direct}/")) {
+            continue;
+        }
+        if validate_url(&candidate).is_err() {
+            Log::init(&cfg.tool_id).write(&format!("忽略非法加速镜像地址：{raw}"));
+            continue;
+        }
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&candidate)) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// 更新路由核心：镜像按序尝试 → 整条链路最多重试 1 次 → 回退直连兜底。
+/// 仅请求返回 Err 才切换下一个候选；返回 Ok（含 Ok(None) 无更新）立即视为成功返回。
+fn with_mirror_route<T, F>(direct_base: &str, cfg: &ToolConfig, request: F) -> UpResult<T>
+where
+    F: Fn(&str) -> UpResult<T>,
+{
+    let direct = direct_base.trim_end_matches('/');
+    let mirrors = build_mirror_bases(direct, cfg);
+    if mirrors.is_empty() {
+        return request(direct);
+    }
+    for round in 0..=MAX_MIRROR_RETRIES {
+        for m in &mirrors {
+            match request(m) {
+                Ok(v) => return Ok(v),
+                Err(err) => {
+                    Log::init(&cfg.tool_id).write(&format!(
+                        "加速镜像请求失败（{m}，第 {} 轮）：{}，切换下一个候选。",
+                        round + 1,
+                        err.0
+                    ));
+                }
+            }
+        }
+    }
+    match request(direct) {
+        Ok(v) => Ok(v),
+        Err(err) => {
+            Log::init(&cfg.tool_id).write(&format!(
+                "加速镜像链路不可用，回退直连仍失败：{}",
+                err.0
+            ));
+            Err(err)
+        }
+    }
 }
 
 /// 构造 ureq Agent：rustls + ring provider（免 cmake），重定向 6 次。
@@ -229,17 +321,22 @@ fn get_limited(agent: &ureq::Agent, url: &str, max_bytes: u64) -> UpResult<Vec<u
 }
 
 /// 拉最新清单并验签+校验；无更新返回 Ok(None)；有更新返回 Ok(Some(manifest))。
+/// 经内置加速镜像链路由（镜像按序 → 重试 1 次 → GitHub 直连）。
 pub fn latest(cfg: &ToolConfig) -> UpResult<Option<UpdateManifest>> {
-    let base = base_url("STARCODEDEV_UPDATE_BASE_URL");
+    let direct_base = base_url("STARCODEDEV_UPDATE_BASE_URL");
+    with_mirror_route(&direct_base, cfg, |route_base| latest_from_base(cfg, route_base))
+}
+
+fn latest_from_base(cfg: &ToolConfig, route_base: &str) -> UpResult<Option<UpdateManifest>> {
     let channel = match cfg.release_tag.as_deref() {
         Some(t) if !t.trim().is_empty() => format!("tags/{}", urlencode(t)),
         _ => "latest".to_string(),
     };
     let prefix = if channel == "latest" {
-        format!("{base}/{}/releases/latest/download/", cfg.repository)
+        format!("{route_base}/{}/releases/latest/download/", cfg.repository)
     } else {
         format!(
-            "{base}/{}/releases/download/{}/",
+            "{route_base}/{}/releases/download/{}/",
             cfg.repository,
             urlencode(cfg.release_tag.as_deref().unwrap_or(""))
         )
@@ -259,10 +356,17 @@ pub fn latest(cfg: &ToolConfig) -> UpResult<Option<UpdateManifest>> {
 }
 
 /// 流式下载 + 校验（长度与 SHA-256 双对齐）；失败删除半成品。
-pub fn download(_cfg: &ToolConfig, manifest: &UpdateManifest, target: &Path, timeout: Duration) -> UpResult<()> {
-    let download_base = base_url("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL");
+/// 与清单请求共用同一条加速镜像链：镜像按序 → 重试 1 次 → GitHub 直连。
+pub fn download(cfg: &ToolConfig, manifest: &UpdateManifest, target: &Path, timeout: Duration) -> UpResult<()> {
+    let direct_base = base_url("STARCODEDEV_UPDATE_DOWNLOAD_BASE_URL");
+    with_mirror_route(&direct_base, cfg, |route_base| {
+        download_from_base(manifest, target, route_base, timeout)
+    })
+}
+
+fn download_from_base(manifest: &UpdateManifest, target: &Path, route_base: &str, timeout: Duration) -> UpResult<()> {
     let url = format!(
-        "{download_base}/{}/releases/download/{}/{}",
+        "{route_base}/{}/releases/download/{}/{}",
         manifest.repository,
         urlencode(&manifest.tag),
         urlencode(&manifest.asset)

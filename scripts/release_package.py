@@ -94,6 +94,7 @@ def build_update_config(args, out_dir: Path) -> dict:
         "update_seconds": args.update_seconds,
         "release_tag": args.channel_tag or None,
         "launch_on_start": not args.no_launch_on_start,
+        "mirrors": args.mirrors,
     }
     # 配置必须能通过 Rust 端 validate_config 同等规则：严格版本号、相对文件名等
     if not re.fullmatch(r"\d+\.\d+\.\d+", cfg["version"]):
@@ -174,6 +175,12 @@ def main() -> None:
     p.add_argument("--update-seconds", type=int, default=1800)
     p.add_argument("--release-tag", default="", help="Release tag 名（写进 update.json.tag，默认 v<version>）")
     p.add_argument("--channel-tag", default="", help="固定更新频道 tag（写进 update-config.json.release_tag；默认空 = 跟随 latest 频道）")
+    p.add_argument(
+        "--mirrors",
+        nargs="*",
+        default=["https://ghproxy.net", "https://gh-proxy.com"],
+        help="预置 GitHub 加速镜像前缀列表（写进 update-config.json.mirrors；默认 ghproxy.net、gh-proxy.com）",
+    )
     p.add_argument("--no-launch-on-start", action="store_true")
     p.add_argument("--require-admin", action="store_true", help="安装包是否请求管理员权限（默认 user 即可，因写 %LOCALAPPDATA%）".replace("%", "%%"))
     p.add_argument("--no-shortcuts", action="store_true")

@@ -201,6 +201,7 @@ mod tests {
             update_seconds: 1800,
             release_tag: None,
             launch_on_start: true,
+            mirrors: None,
         }
     }
 

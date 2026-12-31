@@ -31,6 +31,9 @@ pub struct ToolConfig {
     pub release_tag: Option<String>,
     #[serde(default = "default_true")]
     pub launch_on_start: bool,
+    /// 包内预置的 GitHub 加速镜像前缀；缺省时由 net 层内置列表兜底，空数组显式禁用镜像。
+    #[serde(default)]
+    pub mirrors: Option<Vec<String>>,
 }
 
 fn default_update_seconds() -> u64 {
@@ -195,6 +198,7 @@ mod tests {
             update_seconds: 1800,
             release_tag: None,
             launch_on_start: true,
+            mirrors: None,
         }
     }
 
