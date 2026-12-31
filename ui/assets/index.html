@@ -53,33 +53,57 @@
       <sl-button id="btnLock" size="small" hidden>锁定</sl-button>
       <sl-button id="btnScan" size="small">扫描在线</sl-button>
       <sl-button id="btnBatchConnect" size="small">批量连接</sl-button>
-      <sl-button id="btnNew" size="small" variant="primary">＋ 新建</sl-button>
+      <sl-button id="btnNew" size="small" variant="primary">新建</sl-button>
     </header>
 
     <section class="content" id="page-connections">
-      <div class="toolbar">
-        <sl-input id="filter" size="small" placeholder="筛选主机 / 用户 / 备注" clearable style="width:260px"></sl-input>
-        <sl-select id="groupFilter" size="small" placeholder="全部分组" clearable style="width:170px"></sl-select>
-        <sl-button size="small" id="btnGroupOverride" title="为当前筛选分组配置覆盖">分组覆盖…</sl-button>
-        <span class="push"></span>
-        <span class="meta" id="selInfo"></span>
-        <span class="meta" id="scanInfo"></span>
+      <div class="conn-layout">
+        <!-- 左：常驻新建/编辑表单（对齐 .NET 版左侧 CardElevated 表单卡；字段 id 与原 dlgEdit 一致，JS 逻辑不变） -->
+        <div class="card conn-form-card" id="connFormCard">
+          <h2 class="pane-title" id="connFormTitle">新建连接</h2>
+          <div class="field"><label>主机 *</label><sl-input id="fHost" size="small" placeholder="例如 10.1.1.100"></sl-input></div>
+          <div class="field-row2">
+            <div class="field"><label>端口</label><sl-input id="fPort" size="small" type="number" value="3389"></sl-input></div>
+            <div class="field"><label>用户名</label><sl-input id="fUser" size="small" value="Administrator"></sl-input></div>
+          </div>
+          <div class="field"><label>密码（编辑时留空 = 保留原密码）</label><sl-input id="fPass" size="small" type="password" password-toggle></sl-input></div>
+          <div class="field-row2">
+            <div class="field"><label>分组</label><sl-input id="fGroup" size="small" placeholder="可留空"></sl-input></div>
+            <div class="field"><label>备注</label><sl-input id="fRemark" size="small"></sl-input></div>
+          </div>
+          <div class="form-actions">
+            <sl-button id="btnCancel" size="small">清空</sl-button>
+            <sl-button id="btnSave" size="small" variant="primary">保存</sl-button>
+          </div>
+        </div>
+
+        <!-- 右：连接列表 -->
+        <div class="conn-list-col">
+          <div class="toolbar">
+            <sl-input id="filter" size="small" placeholder="筛选主机 / 用户 / 备注" clearable style="width:260px"></sl-input>
+            <sl-select id="groupFilter" size="small" placeholder="全部分组" clearable style="width:170px"></sl-select>
+            <sl-button size="small" id="btnGroupOverride" title="为当前筛选分组配置覆盖">分组覆盖…</sl-button>
+            <span class="push"></span>
+            <span class="meta" id="selInfo"></span>
+            <span class="meta" id="scanInfo"></span>
+          </div>
+          <div class="card conn-card">
+            <table class="conn">
+              <thead>
+                <tr>
+                  <th style="width:28px"><input type="checkbox" id="pickAll" title="全选当前可见行"></th>
+                  <th style="width:26px"></th>
+                  <th style="width:64px">状态</th>
+                  <th>主机</th><th style="width:70px">端口</th><th>用户</th>
+                  <th>分组</th><th>备注</th><th style="width:140px">最近连接</th><th style="width:156px">操作</th>
+                </tr>
+              </thead>
+              <tbody id="rows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
+            </table>
+          </div>
+          <p class="hint" style="margin:8px 2px 0">提示：双击行直接连接；拖动 ⋮⋮ 调整顺序（手工排序模式下保存）；勾选多行后点顶部「批量连接」。</p>
+        </div>
       </div>
-      <div class="card" style="padding:4px 6px">
-        <table class="conn">
-          <thead>
-            <tr>
-              <th style="width:28px"><input type="checkbox" id="pickAll" title="全选当前可见行"></th>
-              <th style="width:26px"></th>
-              <th style="width:64px">状态</th>
-              <th>主机</th><th style="width:70px">端口</th><th>用户</th>
-              <th>分组</th><th>备注</th><th style="width:140px">最近连接</th><th style="width:156px">操作</th>
-            </tr>
-          </thead>
-          <tbody id="rows"><tr><td colspan="10" class="empty">加载中…</td></tr></tbody>
-        </table>
-      </div>
-      <p class="hint" style="margin:8px 2px 0">提示：双击行直接连接；拖动 ⋮⋮ 调整顺序（手工排序模式下保存）；勾选多行后点顶部「批量连接」。</p>
     </section>
 
     <section class="content" id="page-settings" hidden>
@@ -301,18 +325,6 @@
   </main>
 </div>
 
-<sl-dialog id="dlgEdit" label="新建连接" style="--width:440px">
-  <div class="field"><label>主机 *</label><sl-input id="fHost" size="small" placeholder="例如 10.1.1.100"></sl-input></div>
-  <div class="field"><label>端口</label><sl-input id="fPort" size="small" type="number" value="3389"></sl-input></div>
-  <div class="field"><label>用户名</label><sl-input id="fUser" size="small" value="Administrator"></sl-input></div>
-  <div class="field"><label>密码（编辑时留空 = 保留原密码）</label><sl-input id="fPass" size="small" type="password" password-toggle></sl-input></div>
-  <div class="field"><label>分组</label><sl-input id="fGroup" size="small" placeholder="可留空"></sl-input></div>
-  <div class="field"><label>备注</label><sl-input id="fRemark" size="small"></sl-input></div>
-  <div slot="footer" style="display:flex;gap:8px;justify-content:flex-end">
-    <sl-button id="btnCancel" size="small">取消</sl-button>
-    <sl-button id="btnSave" size="small" variant="primary">保存</sl-button>
-  </div>
-</sl-dialog>
 
 <sl-dialog id="dlgUnlock" label="解锁主密码" style="--width:360px">
   <div class="field"><label>主密码</label><sl-input id="mPass" size="small" type="password" password-toggle></sl-input></div>

@@ -433,21 +433,33 @@ async function lock() {
 }
 
 // ---------- 连接 CRUD / 操作 ----------
+// 新建/编辑表单常驻在连接页左侧卡片（#connFormCard），不再使用对话框。
+// focusForm()：把焦点送到主机输入框；窄屏（表单在列表上方）时顺带滚到表单。
+function focusForm() {
+  requestAnimationFrame(() => {
+    const card = $("connFormCard");
+    if (card && card.getBoundingClientRect().top < 0) card.scrollIntoView({ behavior: "smooth", block: "start" });
+    const host = $("fHost");
+    if (host && typeof host.focus === "function") host.focus();
+  });
+}
 function openNew() {
   editingId = null;
-  $("dlgEdit").label = "新建连接";
+  $("connFormTitle").textContent = "新建连接";
   $("fHost").value = ""; $("fPort").value = "3389"; $("fUser").value = "Administrator";
   $("fPass").value = ""; $("fGroup").value = ""; $("fRemark").value = "";
-  dlgShow("dlgEdit");
+  $("btnCancel").textContent = "清空";
+  focusForm();
 }
 
 function openEdit(c) {
   if (!c) return;
   editingId = c.id;
-  $("dlgEdit").label = "编辑连接";
+  $("connFormTitle").textContent = "编辑连接";
   $("fHost").value = c.host; $("fPort").value = String(c.port); $("fUser").value = c.user_name;
   $("fPass").value = ""; $("fGroup").value = c.group_name || ""; $("fRemark").value = c.remark || "";
-  dlgShow("dlgEdit");
+  $("btnCancel").textContent = "取消编辑";
+  focusForm();
 }
 
 async function saveEdit() {
@@ -469,8 +481,13 @@ async function saveEdit() {
     try {
       if (editingId == null) await api("POST", "/api/connections", dto);
       else await api("PUT", `/api/connections/${editingId}`, dto);
-      dlgHide("dlgEdit");
       await loadConnections(); await loadState();
+      // 保存后回到「新建」状态：表单常驻，不能像对话框那样一关了之
+      editingId = null;
+      $("connFormTitle").textContent = "新建连接";
+      $("fHost").value = ""; $("fPort").value = "3389"; $("fUser").value = "Administrator";
+      $("fPass").value = ""; $("fGroup").value = ""; $("fRemark").value = "";
+      $("btnCancel").textContent = "清空";
       toast("已保存");
     } catch (e) { reportError("保存失败", e); }
   } finally { exitEnter("saveEdit"); }
@@ -1044,7 +1061,7 @@ function bindEvents() {
 
   $("btnNew").addEventListener("click", openNew);
   $("btnSave").addEventListener("click", saveEdit);
-  $("btnCancel").addEventListener("click", () => dlgHide("dlgEdit"));
+  $("btnCancel").addEventListener("click", openNew);   // 新建态=清空；编辑态=放弃编辑，两者都回到「新建连接」
   $("btnScan").addEventListener("click", scan);
   $("btnUnlock").addEventListener("click", () => { $("mPass").value = ""; dlgShow("dlgUnlock"); });
   $("btnGateOk").addEventListener("click", submitGate);

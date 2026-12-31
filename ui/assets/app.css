@@ -1,39 +1,76 @@
-/* Tolink UI 主题：把现版 Colors.xaml 的设计令牌 1:1 映射成 CSS 变量，
-   并覆盖 Shoelace 主题色（--sl-color-primary-*），保持蓝白外观不变。 */
+/* Tolink UI 主题：把 .NET 版（设计稿真源 Styles/Colors.xaml + Controls.xaml）的设计令牌 1:1 映射成 CSS 变量，
+   并覆盖 Shoelace 主题色（--sl-color-primary-*）。
+   2026-12-31 阶段 1 对齐：补全渐变 / 光斑 / 玻璃 / 字阶令牌，卡片 / 按钮 / 导航 / 表格按 Controls.xaml 规格重做。
+   原则：只改 CSS，不动 HTML 结构与 JS。 */
 
 :root {
-  /* 画布 / 表面 */
+  /* ---- 画布 / 表面（Colors.xaml） ---- */
   --sl-bg-app: #f2f6fc;
   --sl-bg-surface: #ffffff;
   --sl-bg-surface2: #f4f8fd;
   --sl-bg-surface3: #e7eef7;
+  --sl-bg-tint: #f9fbfe;
+  /* 主窗口背景：三段渐变（WarmCanvasBrush） */
+  --bg-grad-top: #fbfdff;
+  --bg-grad-mid: #eef4fc;
+  --bg-grad-bottom: #e4eef8;
 
-  /* 文字 */
+  /* ---- 文字（Ink*） ---- */
   --sl-ink: #0b1a2e;
   --sl-ink-soft: #1e2a3d;
   --sl-ink-muted: #516074;
   --sl-ink-subtle: #8593a6;
   --sl-ink-faint: #c2ccda;
 
-  /* 强调色（现版 AccentColor） */
+  /* ---- 强调色（Accent*） ---- */
   --sl-accent: #2563eb;
   --sl-accent-hover: #1d4ed8;
+  --sl-accent-press: #1e40af;
   --sl-accent-soft-bg: #e8f0fe;
   --sl-accent-soft-text: #1d4ed8;
+  --sl-accent-soft-border: rgba(37, 99, 235, .25);
+  /* 品牌渐变（AccentGradientBrush）：主按钮 / 品牌图标块 / 导航激活竖条 */
+  --grad-accent: linear-gradient(135deg, #2563eb 0%, #06b6d4 100%);
+  --grad-accent-hover: linear-gradient(135deg, #1d4ed8 0%, #0891b2 100%);
 
-  /* 状态色 */
+  /* ---- 状态色（含 soft 变体，用于徽标 / 提示条） ---- */
   --sl-success: #10b981;
+  --sl-success-soft-bg: #ecfdf5;
+  --sl-success-soft-text: #047857;
   --sl-warning: #f59e0b;
+  --sl-warning-soft-bg: #fef3e2;
+  --sl-warning-soft-text: #b45309;
   --sl-danger: #ef4444;
+  --sl-danger-soft-bg: #fef2f2;
+  --sl-danger-soft-text: #b91c1c;
 
-  /* 细线 */
+  /* ---- 细线 ---- */
   --sl-hairline: rgba(11, 26, 46, .07);
   --sl-hairline-strong: rgba(11, 26, 46, .13);
+  --sl-hairline-focus: #2563eb;
 
-  /* 圆角 */
-  --sl-radius-sm: 6px;
-  --sl-radius-md: 8px;
-  --sl-radius-lg: 12px;
+  /* ---- 圆角（Controls.xaml：Card 18 / CardElevated 22 / InsetBlock 14） ---- */
+  --sl-radius-sm: 8px;
+  --sl-radius-md: 14px;
+  --sl-radius-lg: 18px;
+  --sl-radius-xl: 22px;
+
+  /* ---- 阴影（Controls.xaml DropShadowEffect 近似换算） ---- */
+  --shadow-card: 0 6px 30px rgba(11, 16, 32, .06), 0 1px 2px rgba(11, 16, 32, .04);
+  --shadow-card-elevated: 0 16px 56px rgba(11, 16, 32, .11), 0 2px 6px rgba(11, 16, 32, .05);
+  --shadow-accent: 0 6px 18px rgba(37, 99, 235, .28);
+
+  /* ---- 字阶（Controls.xaml：DisplayTitle 22 / SectionTitle 18 / Eyebrow 12 SemiBold / 正文 13） ---- */
+  --fs-display: 22px;
+  --fs-section: 18px;
+  --fs-body: 13px;
+  --fs-eyebrow: 12px;
+  --fs-small: 11px;
+
+  /* ---- 间距尺度（Controls.xaml：Card Padding 22 / Elevated 24 / InsetBlock 16） ---- */
+  --sp-card: 22px;
+  --sp-card-elevated: 24px;
+  --sp-inset: 16px;
 
   /* ← 覆盖 Shoelace 主色阶，让组件跟随品牌蓝 */
   --sl-color-primary-50: #e8f0fe;
@@ -48,9 +85,11 @@
   --sl-color-primary-900: #1e3a8a;
   --sl-color-primary-950: #172554;
 
-  --sl-font-sans: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
-  --sl-border-radius-medium: 8px;
-  --sl-border-radius-large: 12px;
+  /* 字体：Inter 优先（Controls.xaml UiFont），系统未装则回落雅黑 / Segoe */
+  --sl-font-sans: "Inter", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --sl-font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --sl-border-radius-medium: 10px;
+  --sl-border-radius-large: 14px;
 }
 
 html, body {
@@ -59,159 +98,330 @@ html, body {
   background: var(--sl-bg-app);
   color: var(--sl-ink);
   font-family: var(--sl-font-sans);
-  font-size: 14px;
+  font-size: var(--fs-body);
+  -webkit-font-smoothing: antialiased;
 }
 
 /* 整体布局：左侧导航 + 右侧内容 */
 .app {
   display: grid;
-  grid-template-columns: 208px 1fr;
+  grid-template-columns: 212px 1fr;
   height: 100vh;
   overflow: hidden;
+  /* 主窗口背景 = WarmCanvasBrush 三段渐变 + 三个彩色光斑（MainWindow.xaml 214-216 行 Ellipse）。
+     光斑用 radial-gradient 叠在渐变之上，纯 CSS，不加载图片。 */
+  background:
+    radial-gradient(circle 320px at -40px -80px, rgba(37, 99, 235, .23), transparent 70%),
+    radial-gradient(circle 360px at calc(100% + 80px) -120px, rgba(6, 182, 212, .19), transparent 70%),
+    radial-gradient(circle 270px at calc(100% + 60px) calc(100% + 90px), rgba(249, 115, 22, .14), transparent 70%),
+    linear-gradient(180deg, var(--bg-grad-top) 0%, var(--bg-grad-mid) 55%, var(--bg-grad-bottom) 100%);
 }
 
+/* 侧栏：毛玻璃顶栏质感（GlassTopBarBrush），与主区用细线分隔 */
 .side {
-  background: linear-gradient(180deg, #fbfdff 0%, #eef4fc 55%, #e4eef8 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .95) 0%, rgba(255, 255, 255, .86) 100%);
+  backdrop-filter: blur(14px) saturate(1.2);
+  -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border-right: 1px solid var(--sl-hairline);
   display: flex;
   flex-direction: column;
-  padding: 14px 10px;
-  gap: 4px;
+  padding: 18px 14px;
+  gap: 6px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 8px 14px;
+  gap: 12px;
+  padding: 6px 10px 22px;
 }
 .brand-mark {
-  width: 28px; height: 28px; flex: 0 0 28px; display: block;
+  width: 38px; height: 38px; flex: 0 0 38px; display: block;
+  border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, .25);
 }
-.brand-name { font-weight: 700; letter-spacing: .5px; }
-.brand-ver { margin-left: auto; font-size: 11px; color: var(--sl-ink-subtle); }
+.brand-name { font-weight: 700; font-size: 15px; letter-spacing: .3px; color: var(--sl-ink); }
+.brand-ver { margin-left: auto; font-size: var(--fs-small); color: var(--sl-ink-subtle); font-family: var(--sl-font-mono); }
 
+/* 导航项：图标用 ::before + mask-image 实现（HTML 零改动），激活态有左侧竖条（SectionAccentBar） */
 .nav-item {
-  display: flex; align-items: center; gap: 8px;
-  padding: 9px 10px; border-radius: 8px;
+  position: relative;
+  display: flex; align-items: center; gap: 12px;
+  padding: 11px 14px 11px 42px; border-radius: var(--sl-radius-md);
   color: var(--sl-ink-muted); cursor: pointer; user-select: none;
   border: 0; background: transparent; width: 100%; text-align: left; font: inherit;
+  font-weight: 500;
+  transition: background-color .15s ease, color .15s ease;
 }
-.nav-item:hover { background: #e8f0fe66; color: var(--sl-ink-soft); }
-.nav-item[aria-current="page"] { background: var(--sl-accent-soft-bg); color: var(--sl-accent-soft-text); font-weight: 600; }
+.nav-item::before {
+  content: "";
+  position: absolute; left: 14px; top: 50%; width: 17px; height: 17px;
+  transform: translateY(-50%);
+  background-color: currentColor;
+  -webkit-mask: var(--nav-icon) center / contain no-repeat;
+  mask: var(--nav-icon) center / contain no-repeat;
+  opacity: .85;
+}
+.nav-item[data-page="connections"] { --nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='12' rx='2'/%3E%3Cpath d='M8 20h8M12 16v4'/%3E%3C/svg%3E"); }
+.nav-item[data-page="settings"]    { --nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z'/%3E%3C/svg%3E"); }
+.nav-item[data-page="server"]     { --nav-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='3' width='20' height='14' rx='2'/%3E%3Cpath d='M8 21h8M12 17v4'/%3E%3C/svg%3E"); }
+.nav-item:hover { background: rgba(11, 26, 46, .04); color: var(--sl-ink-soft); }
+.nav-item[aria-current="page"] {
+  background: var(--sl-accent-soft-bg); color: var(--sl-accent-soft-text); font-weight: 600;
+}
+.nav-item[aria-current="page"]::after {
+  content: "";
+  position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 22px; border-radius: 3px;
+  background: var(--grad-accent);
+}
 .nav-spacer { flex: 1; }
-.nav-foot { font-size: 11px; color: var(--sl-ink-subtle); padding: 8px 10px; }
+.nav-foot { font-size: var(--fs-small); color: var(--sl-ink-subtle); padding: 10px 12px; line-height: 1.6; }
 
 .main { display: flex; flex-direction: column; min-width: 0; height: 100vh; }
 
+/* 顶栏：玻璃顶栏（GlassTopBarBrush）+ 底部细线 */
 .topbar {
-  display: flex; align-items: center; gap: 10px;
-  padding: 12px 18px; border-bottom: 1px solid var(--sl-hairline);
-  background: #ffffffcc; backdrop-filter: blur(6px);
+  display: flex; align-items: center; gap: 12px;
+  padding: 16px 28px; border-bottom: 1px solid var(--sl-hairline);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .95) 0%, rgba(255, 255, 255, .85) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
-.topbar h1 { font-size: 17px; margin: 0; font-weight: 700; white-space: nowrap; }
+.topbar h1 { font-size: var(--fs-section); margin: 0; font-weight: 700; white-space: nowrap; letter-spacing: -.2px; }
 .topbar sl-button { flex: 0 0 auto; }
-.meta { font-size: 12px; line-height: 1.5; color: var(--sl-ink-muted); }
+.meta { font-size: var(--fs-eyebrow); line-height: 1.5; color: var(--sl-ink-muted); }
 .topbar .push { flex: 1; }
 
-.content { padding: 16px 18px; overflow: auto; }
+.content { padding: 24px 28px; overflow: auto; }
 
+/* 卡片（Card）：圆角 18 / 内边距 22 / 阴影 blur 30 */
 .card {
   background: var(--sl-bg-surface);
   border: 1px solid var(--sl-hairline);
   border-radius: var(--sl-radius-lg);
-  padding: 14px 16px;
-  box-shadow: 0 1px 2px rgba(11, 26, 46, .04), 0 6px 18px rgba(11, 26, 46, .05);
+  padding: var(--sp-card);
+  box-shadow: var(--shadow-card);
+  /* CardTopHighlightBrush：顶部一道极淡的高光 */
+  position: relative;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, .13) 0%, rgba(255, 255, 255, 0) 40%);
+}
+/* ===== 连接管理页：双卡片并排（对齐 .NET 版：左「新建连接」表单 2* + 右服务器列表 3*） ===== */
+.conn-layout {
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+.conn-list-col { min-width: 0; display: flex; flex-direction: column; }
+.conn-form-card { position: sticky; top: 0; padding: 22px 22px 20px; }
+.conn-form-card .pane-title { margin: 0 0 16px; }
+.field-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.conn-form-card .field { margin-bottom: 12px; }
+.conn-form-card .field label { font-size: var(--fs-eyebrow); color: var(--sl-ink-muted); font-weight: 500; }
+.conn-form-card .form-actions { margin-top: 6px; }
+.conn-form-card .form-actions sl-button { flex: 1; }
+.conn-form-card .form-actions sl-button::part(base) { width: 100%; }
+
+/* 窄窗口：表单堆到列表上方，双列并排；表格列多，横向滚动 */
+@media (max-width: 1100px) {
+  .conn-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .conn-form-card { position: static; }
+  .conn-form-card .field-row2 { grid-template-columns: 1fr 1fr 1fr; }
+  .conn-form-card .form-actions sl-button { flex: 0 0 auto; min-width: 120px; }
+  .conn-form-card .form-actions sl-button::part(base) { width: auto; }
+}
+@media (max-width: 760px) {
+  .conn-form-card .field-row2 { grid-template-columns: 1fr; }
 }
 
-/* 表格：用原生 table（Shoelace 无 table 组件），风格与现版对齐 */
+/* 连接列表卡片提升为 CardElevated（圆角 22 / 更深阴影）——它是页面主视觉。
+   表格本身有单元格内边距，卡片内边距取 10/14 让表格既不贴边也不浪费横向空间（.NET DataGrid 卡片同理）。 */
+.conn-list-col > .card.conn-card {
+  border-radius: var(--sl-radius-xl);
+  padding: 10px 14px;
+  box-shadow: var(--shadow-card-elevated);
+}
+
+/* 表格：用原生 table（Shoelace 无 table 组件），规格对齐 Controls.xaml DataGrid */
 table.conn { width: 100%; border-collapse: collapse; }
 table.conn th, table.conn td {
-  text-align: left; padding: 9px 10px; font-size: 13px;
+  text-align: left; padding: 12px 14px; font-size: var(--fs-body);
   border-bottom: 1px solid var(--sl-hairline);
   white-space: nowrap;
 }
-table.conn th { color: var(--sl-ink-subtle); font-weight: 600; font-size: 12px; }
+table.conn th { color: var(--sl-ink-subtle); font-weight: 600; font-size: var(--fs-small); letter-spacing: .3px; text-transform: none; }
 table.conn tr:last-child td { border-bottom: 0; }
-table.conn tr:hover td { background: #f6faff; }
+/* 行悬停 = HoverOverlayBrush（4% 墨色叠层）；不用底色，保持与 .NET 一致 */
+table.conn tr:hover td { background: rgba(11, 26, 46, .04); }
 table.conn td.host { font-weight: 600; color: var(--sl-ink); }
-table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; max-width: 260px; }
+table.conn td.remark { color: var(--sl-ink-muted); white-space: normal; min-width: 160px; max-width: 280px; }
 
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
-.dot.online { background: var(--sl-success); }
-.dot.offline { background: #cbd5e1; }
-.dot.unknown { background: var(--sl-warning); }
+.dot.online { background: var(--sl-success); box-shadow: 0 0 0 3px var(--sl-success-soft-bg); }
+.dot.offline { background: var(--sl-ink-faint); }
+.dot.unknown { background: var(--sl-warning); box-shadow: 0 0 0 3px var(--sl-warning-soft-bg); }
 
-.empty { text-align: center; color: var(--sl-ink-subtle); padding: 34px 0; font-size: 13px; }
+.empty { text-align: center; color: var(--sl-ink-subtle); padding: 48px 0; font-size: var(--fs-body); }
 
-.toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
 .toolbar .push { flex: 1; }
 
+/* 面板标题（SectionTitle 18 Bold）与卡片头 */
+.pane-title { margin: 0 0 6px; font-size: var(--fs-section); line-height: 1.3; font-weight: 700; letter-spacing: -.2px; }
+.card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.card-head .push { flex: 1; }
+.card-head .pane-title { margin: 0; }
+.card-head sl-tag { margin-left: 2px; }
+.set-pane { margin-top: 0; }
+
 /* 设置页 */
-.form-grid { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 14px 16px; align-items: center; max-width: 720px; }
-.form-grid > label { color: var(--sl-ink-muted); font-size: 13px; line-height: 1.5; padding-top: 1px; }
+.form-grid { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 16px 18px; align-items: center; max-width: 760px; }
+.form-grid > label { color: var(--sl-ink-muted); font-size: var(--fs-body); line-height: 1.5; padding-top: 1px; }
 /* 行内控件组：开关/下拉 + 说明文字，整体与左侧标签垂直居中；说明文字允许换行但不出容器 */
-.row-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.row-inline { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .row-inline > sl-input,
 .row-inline > sl-select { min-width: 0; }
 .form-grid > sl-input, .form-grid > sl-select { width: 100%; max-width: 420px; }
-.form-actions { display: flex; gap: 8px; margin-top: 18px; }
+.form-actions { display: flex; gap: 10px; margin-top: 22px; }
 
 /* 编辑对话框里的表单 */
-.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
-.field label { font-size: 12px; color: var(--sl-ink-muted); }
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.field label { font-size: var(--fs-eyebrow); color: var(--sl-ink-muted); font-weight: 600; }
 
 /* 拖拽手柄 */
 .drag-handle { cursor: grab; color: var(--sl-ink-faint); width: 18px; }
 .sortable-ghost { opacity: .4; }
 .sortable-drag { background: #fff; }
-
-/* toast */
+/* toast：胶囊 + 品牌阴影 */
 #toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
-  background: #0b1a2e; color: #fff; padding: 9px 16px; border-radius: 999px;
-  font-size: 13px; display: none; z-index: 50;
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+  background: var(--sl-ink); color: #fff; padding: 10px 18px; border-radius: 999px;
+  font-size: var(--fs-body); display: none; z-index: 50;
+  box-shadow: 0 10px 30px rgba(11, 26, 46, .22);
+  transition: background-color .15s ease;
 }
 
-/* 隐藏 Shoelace 默认的对话框边框，跟随卡片圆角 */
-sl-dialog::part(panel) { border-radius: 14px; }
-sl-dialog::part(title) { font-weight: 700; }
+/* 隐藏 Shoelace 默认的对话框边框，跟随卡片圆角（CardElevated 22） */
+sl-dialog::part(panel) { border-radius: var(--sl-radius-xl); box-shadow: var(--shadow-card-elevated); border: 1px solid var(--sl-hairline); }
+sl-dialog::part(title) { font-weight: 700; font-size: var(--fs-section); letter-spacing: -.2px; }
+sl-dialog::part(body) { padding-top: 4px; }
 
 /* 窄屏（GUI 窗口最小 900 宽）：侧栏收窄、表单标签列变窄 */
 @media (max-width: 980px) {
-  .app { grid-template-columns: 148px 1fr; }
+  .app { grid-template-columns: 168px 1fr; }
   .brand-ver { display: none; }
-  .form-grid { grid-template-columns: 132px minmax(0, 1fr); gap: 12px 12px; }
+  .nav-item { padding-left: 40px; }
+  .content { padding: 18px; }
+  .topbar { padding: 12px 18px; }
+  .form-grid { grid-template-columns: 140px minmax(0, 1fr); gap: 12px 12px; }
   .form-grid > sl-input, .form-grid > sl-select, .form-grid sl-input[type="password"] { max-width: 360px; }
 }
 
 /* Shoelace 组件的 :host{display:...} 会盖过 hidden 属性，必须显式强制 */
 [hidden] { display: none !important; }
 
-/* 提示文字（设置页/服务页） */
-.hint { font-size: 12px; color: var(--sl-ink-muted); margin: 0 0 12px; line-height: 1.5; }
-.hint.ok { color: var(--sl-success); }
-.hint.warn { color: var(--sl-warning); }
+/* 提示文字（HelperText 12） */
+.hint { font-size: var(--fs-eyebrow); color: var(--sl-ink-muted); margin: 0 0 14px; line-height: 1.6; }
+.hint.ok { color: var(--sl-success-soft-text); }
+.hint.warn { color: var(--sl-warning-soft-text); }
 
-/* 设置页：卡片头 */
-.card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.card-head .push { flex: 1; }
-.set-pane { margin-top: 0; }
-
-/* 批量连接勾选列 */
-td.pick { width: 26px; text-align: center; }
-tr.sel { background: var(--sl-accent-soft-bg); }
-
-.pane-title { margin: 0 0 4px; font-size: 15px; line-height: 1.5; font-weight: 600; }
-.card-head .pane-title { margin: 0; }
-.card-head sl-tag { margin-left: 2px; }
-/* 设置页卡片之间的垂直间距统一 */
-#page-settings > .card + .card { margin-top: 14px; }
-#page-settings .hint { margin: 0 0 14px; }
-#page-settings .form-grid + .hint { margin-top: 12px; }
-/* 密码输入：两个输入框不挤在一行 */
-.form-grid sl-input[type="password"] { max-width: 420px; }
-#toast { transition: background-color .15s ease; }
-tr.sel td { background: var(--sl-accent-soft-bg); }
+/* 批量连接勾选列与选中行（SelectionOverlayBrush：10% 强调色叠层） */
+td.pick { width: 30px; text-align: center; }
+tr.sel td { background: var(--sl-accent-soft-bg) !important; }
 #pickAll { cursor: pointer; margin: 0; vertical-align: middle; }
 .row-pick { cursor: pointer; margin: 0; vertical-align: middle; }
+
+/* 设置页卡片间距 / 密码输入 */
+#page-settings > .card + .card { margin-top: 18px; }
+#page-settings .hint { margin: 0 0 16px; }
+#page-settings .form-grid + .hint { margin-top: 14px; }
+.form-grid sl-input[type="password"] { max-width: 420px; }
+
+/* 标签页按钮（设置页 tab-btn）：分段控件。JS 用 variant=primary/default 表示激活/非激活（app.js 996-1003），
+   样式按 variant 写、作用在 ::part(base)，不改 JS。激活态沿用品牌渐变（与 .NET 分段控件选中态一致）。 */
+.tab-btn::part(base) {
+  border-radius: 999px !important;
+  min-height: 32px !important;
+  padding: 0 18px !important;
+  font-weight: 500;
+  border: 1px solid transparent;
+  transition: background-color .15s ease, color .15s ease, box-shadow .18s ease;
+}
+.tab-btn[variant="default"]::part(base) { background: rgba(255, 255, 255, .7); color: var(--sl-ink-muted); border-color: var(--sl-hairline); }
+.tab-btn[variant="default"]:not([disabled]):hover::part(base) { background: var(--sl-bg-surface); color: var(--sl-ink-soft); border-color: var(--sl-hairline-strong); }
+.tab-btn[variant="primary"]::part(base) { background: var(--grad-accent); color: #fff; box-shadow: var(--shadow-accent); }
+
+/* ===== Shoelace 组件覆盖：按 Controls.xaml 规格重做 ===== */
+
+/* 主按钮（ButtonPrimary）：品牌渐变背景、无边框、白色文字、品牌阴影；hover 变深，press 更深 */
+sl-button[variant="primary"]::part(base) {
+  background: var(--grad-accent);
+  border: 0;
+  color: #fff;
+  font-weight: 500;
+  box-shadow: var(--shadow-accent);
+  transition: background .18s ease, transform .12s ease, box-shadow .18s ease;
+}
+sl-button[variant="primary"]:not([disabled]):hover::part(base) {
+  background: var(--grad-accent-hover);
+  box-shadow: 0 8px 22px rgba(37, 99, 235, .34);
+}
+sl-button[variant="primary"]:not([disabled]):active::part(base) {
+  transform: translateY(1px) scale(.99);
+  box-shadow: 0 3px 10px rgba(37, 99, 235, .3);
+}
+
+/* 次要 / 默认按钮（ButtonSecondary）：白底、细线边框、墨色文字；hover 边框变强调色 */
+sl-button:not([variant="primary"]):not([variant="danger"]):not([text])::part(base) {
+  background: var(--sl-bg-surface);
+  border: 1px solid var(--sl-hairline-strong);
+  color: var(--sl-ink-soft);
+  font-weight: 500;
+  transition: border-color .15s ease, color .15s ease, background-color .15s ease;
+}
+sl-button:not([variant="primary"]):not([variant="danger"]):not([text]):not([disabled]):hover::part(base) {
+  border-color: var(--sl-accent);
+  color: var(--sl-accent-hover);
+}
+sl-button:not([variant="primary"]):not([variant="danger"]):not([text]):not([disabled]):active::part(base) {
+  background: rgba(11, 26, 46, .07);
+}
+
+/* 按钮尺寸：ButtonBase MinHeight 34 / Padding 14,7 */
+sl-button[size="medium"]::part(base) { min-height: 34px; padding: 0 14px; }
+sl-button[size="small"]::part(base)  { min-height: 30px; padding: 0 12px; font-size: var(--fs-eyebrow); }
+
+/* 输入框（TextBox）：高 38、内边距 12×8、细线边框、focus 变强调色 + 柔光 */
+sl-input::part(form-control),
+sl-select::part(form-control),
+sl-textarea::part(form-control) {
+  background: var(--sl-bg-surface);
+  border: 1px solid var(--sl-hairline-strong);
+  border-radius: var(--sl-radius-sm);
+  color: var(--sl-ink);
+  font-size: var(--fs-body);
+  min-height: 38px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+sl-input:focus-within::part(form-control),
+sl-select:focus-within::part(form-control),
+sl-textarea:focus-within::part(form-control) {
+  border-color: var(--sl-hairline-focus);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, .14);
+}
+sl-input[size="small"]::part(form-control), sl-select[size="small"]::part(form-control) { min-height: 32px; }
+
+/* 下拉菜单 / 对话框 / 提示：圆角 14 + 卡片阴影 */
+sl-select::part(menu), sl-option::part(base) { border-radius: var(--sl-radius-sm); }
+sl-menu { border-radius: var(--sl-radius-md); box-shadow: var(--shadow-card-elevated); }
+
+/* 开关：强调色轨道 */
+sl-switch[checked]::part(control) { background: var(--sl-accent); border-color: var(--sl-accent); }
+
+/* 标签（sl-tag）：圆角胶囊 + soft 底色 */
+sl-tag { border-radius: 999px; font-weight: 500; }
+sl-tag[variant="success"] { background: var(--sl-success-soft-bg); color: var(--sl-success-soft-text); border-color: transparent; }
+sl-tag[variant="warning"] { background: var(--sl-warning-soft-bg); color: var(--sl-warning-soft-text); border-color: transparent; }
+sl-tag[variant="danger"]  { background: var(--sl-danger-soft-bg);  color: var(--sl-danger-soft-text);  border-color: transparent; }
+sl-tag[variant="primary"] { background: var(--sl-accent-soft-bg); color: var(--sl-accent-soft-text); border-color: transparent; }
