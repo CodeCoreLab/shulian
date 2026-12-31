@@ -571,6 +571,7 @@ struct PutSettingsReq {
     esc_to_tray: Option<bool>,
     #[serde(default)]
     topmost: Option<bool>,
+    #[serde(default)]
     verify_server_cert: Option<bool>,
     #[serde(default)]
     advanced: Option<Value>,
