@@ -386,14 +386,23 @@ jobs:
           kill $SRV_PID 2>/dev/null || true
           echo "macOS smoke OK: healthz / 401 / 200"
 
-      - name: 签名与公证状态检查（macOS：记录 app 签名现状，Gatekeeper 评估写入摘要）
+      - name: 签名与公证状态检查（macOS：挂载 dmg 取 .app，记录签名现状与 Gatekeeper 评估）
         shell: bash
         working-directory: crates/tauri-shell
         run: |
           set -uo pipefail
-          APP=$(ls -d "target/${{ matrix.target }}/release/bundle/macos/"*.app | head -n 1)
-          test -d "$APP" || { echo "未找到 .app 包"; exit 1; }
-          echo "app: $APP"
+          # CI 用 --bundles dmg 只产出 dmg（.app 打包后即清理），所以从 dmg 挂载取 .app——这也是用户实际拿到的东西
+          DMG=$(ls "target/${{ matrix.target }}/release/bundle/dmg/"*.dmg | head -n 1)
+          test -f "$DMG" || { echo "未找到 dmg"; exit 1; }
+          MNT=$(mktemp -d "$RUNNER_TEMP/mnt.XXXXXX")
+          if ! hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MNT" "$DMG"; then
+            echo "dmg 挂载失败"; hdiutil info; exit 1
+          fi
+          # 无论后续成败都要 detach，否则 runner 上留下挂载点
+          trap 'hdiutil detach "$MNT" -quiet -force >/dev/null 2>&1 || true' EXIT
+          APP=$(ls -d "$MNT/"*.app | head -n 1)
+          test -d "$APP" || { echo "dmg 内未找到 .app"; ls -la "$MNT"; exit 1; }
+          echo "dmg: $DMG"; echo "app: $APP"
           # 1) 代码签名完整性：ad-hoc（-）或 Developer ID 都应通过 --verify；不通过 = 包本身损坏
           if codesign --verify --deep --strict "$APP" 2>cs.err; then
             CS_OK=yes
@@ -412,10 +421,11 @@ jobs:
           fi
           {
             echo "## macOS 签名与公证状态"
+            echo "- dmg: \`$(basename "$DMG")\`"
             echo "- codesign --verify: **${CS_OK}**"
             echo "- 签名者: \`${AUTH}\`"
             echo "- Gatekeeper (spctl): **${SPCTL}**"
-            echo "- 含义: $( [ "$CS_OK" = yes ] && echo '包签名完整' || echo '⚠️ 签名损坏，用户必报「已损坏」') ；$( echo "$SPCTL" | grep -q accepted && echo '已通过 Gatekeeper，用户可直接双击打开' || echo '未公证，用户首次打开需 \`xattr -dr com.apple.quarantine\` 放行' )"
+            echo "- 含义: $( [ "$CS_OK" = yes ] && echo '包签名完整' || echo '⚠️ 签名损坏，用户必报「已损坏」' ) ；$( echo "$SPCTL" | grep -q accepted && echo '已通过 Gatekeeper，用户可直接双击打开' || echo '未公证，用户首次打开需 \`xattr -dr com.apple.quarantine\` 放行' )"
           } >> "$GITHUB_STEP_SUMMARY"
           # 硬线：签名完整性必须是 yes（包坏了不许往下走）；公证状态只记录，不阻断
           test "$CS_OK" = yes || { echo "签名完整性检查失败"; exit 1; }
