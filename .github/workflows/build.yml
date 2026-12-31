@@ -347,12 +347,34 @@ jobs:
           bash scripts/make_icns.sh
           test -f crates/tauri-shell/icons/icon.icns
 
-      - name: 编译 Tauri 壳并打包 dmg（GitHub hosted runner）
+      - name: 编译 Tauri 壳 → ad-hoc 签名 .app → 打包 dmg（GitHub hosted runner）
         shell: bash
         run: |
           set -euo pipefail
           cd crates/tauri-shell
-          tauri build --target ${{ matrix.target }} --bundles dmg
+          TGT="${{ matrix.target }}"
+          # 第一步：只编译并产出 .app。不打 dmg——dmg 要用签过名的 .app 来打。
+          tauri build --target "$TGT" --bundles app
+          APP=$(ls -d "target/$TGT/release/bundle/macos/"*.app | head -n 1)
+          test -d "$APP" || { echo "未找到 .app"; ls -R "target/$TGT/release/bundle" || true; exit 1; }
+          # 第二步：ad-hoc 签名（无 Apple 证书时的正确做法，tauri-apps/tauri#8763）。
+          # 不做这步的后果：arm64 链接器给主二进制打的自动 ad-hoc 签名与 .app 包内容不匹配，
+          # codesign 报 "code has no resources but signature indicates they must be present"，
+          # Gatekeeper 据此直接报「已损坏」（比「无法验证开发者」更严厉，用户无法右键放行）。
+          # --force 覆盖链接器留下的不完整签名；--deep 覆盖 Frameworks/ 内所有 Mach-O。
+          codesign --force --deep --sign - "$APP"
+          # 第三步：签名完整性必须是 good —— 这是 dmg 里 .app 的状态，也是用户拿到的状态
+          codesign --verify --deep --strict "$APP" && echo "ad-hoc signature: OK"
+          # 第四步：用签过名的 .app 打 dmg（tauri bundle 不重新编译，只打包）。
+          # --bundles 必须同时含 app：bundler 的 dmg 逻辑是「若本次 bundle 列表不含 app 就重新生成 .app」，
+          # 只写 dmg 会把刚签名的 .app 覆盖掉；列表含 app 时它直接复用磁盘上现有的 .app。
+          tauri bundle --target "$TGT" --bundles app,dmg
+          # 复核：dmg 里的 .app 仍是签名完整状态（挂载后验签，再卸载）
+          DMG=$(ls "target/$TGT/release/bundle/dmg/"*.dmg | head -n 1)
+          MNT=$(mktemp -d "$RUNNER_TEMP/mnt.XXXXXX")
+          hdiutil attach -nobrowse -readonly -quiet -mountpoint "$MNT" "$DMG"
+          codesign --verify --deep --strict "$MNT/"*.app && echo "dmg .app signature: OK"
+          hdiutil detach "$MNT" -quiet
 
       - name: 产物校验 + 冒烟（服务可启动、healthz 200）
         shell: bash
